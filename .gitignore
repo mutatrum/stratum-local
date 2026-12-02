@@ -4,6 +4,8 @@ build-*/
 bin/
 lib/
 dist/
+rust/target/
+rust/Cargo.lock
 
 
 # Object files and libraries

@@ -1,0 +1,30 @@
+[package]
+name = "stratum-local"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+license = "BSD-2-Clause OR CC0-1.0"
+description = "Zero-allocation no_std implementation of the Stratum Local mining protocol"
+repository = "https://git.mutatrum.com/mutatrum/stratum-local"
+keywords = ["bitcoin", "mining", "stratum", "no-std", "capnp"]
+categories = ["no-std", "encoding", "network-programming"]
+
+[features]
+default = []
+sha2 = ["dep:sha2"]
+address = ["dep:bs58", "sha2"]
+embedded-io-async = ["dep:embedded-io-async"]
+defmt = ["dep:defmt"]
+
+[dependencies]
+bs58 = { version = "0.5", default-features = false, optional = true }
+defmt = { version = "1.2", optional = true }
+embedded-io-async = { version = "0.7", optional = true }
+sha2 = { version = "0.11", default-features = false, optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
