@@ -56,6 +56,7 @@ StratumRouter::StratumRouter(kj::AsyncIoContext& context, RouterConfig config)
             .enable_mining_ticker = true,
             .init_default_slicer = true,
             .stats_file = m_config.stats_file,
+            .max_connections = m_config.max_connections,
         },
         IntermediaryDownstreamCallbacks{
             .on_register = [this](std::shared_ptr<ClientSession> session,
@@ -433,6 +434,7 @@ size_t StratumRouter::selectFleetFailover() {
     }
 
     if (m_config.mode == RouterMode::WEIGHTED) {
+        std::lock_guard<std::mutex> lock(m_routes_mutex);
         double total_weight = totalBudgetWeightLocked();
         // Prefer a fresh job: republishing a cached job is still correct, but a
         // fresh one has never been broadcast and cannot collide with work the
@@ -694,6 +696,7 @@ void StratumRouter::recordBroadcastFingerprint(const MiningJobData& job) {
 
 void StratumRouter::cacheJob(size_t idx, MiningJobData job) {
     auto& upstream = *m_upstreams[idx];
+    m_virtual_jobs.updateTip(job.prev_hash, idx);
     upstream.cached_job = std::move(job);
     upstream.has_job = true;
     upstream.job_fresh = true;
@@ -919,11 +922,12 @@ kj::Promise<StratumTcpServer::ShareResult> StratumRouter::handleDownstreamShare(
 
     auto mapping = m_virtual_jobs.find(share.getJobId());
     if (!mapping.has_value()) {
+        const bool is_stale_tip = m_virtual_jobs.isStaleTip(share.getJobId());
         SL_LOG_DEBUG("[SHARE] stale job=" << share.getJobId()
                      << " conn=" << session->session_id);
         StratumTcpServer::ShareResult result;
         result.status = stratum::capnp::ShareStatus::STALE;
-        result.reason = "stale-job";
+        result.reason = is_stale_tip ? "stale-prevhash" : "stale-job";
         return kj::Promise<StratumTcpServer::ShareResult>(result);
     }
 
@@ -949,6 +953,8 @@ kj::Promise<StratumTcpServer::ShareResult> StratumRouter::handleDownstreamShare(
             .allow_non_standard_payouts = m_config.allow_non_standard_payouts,
             .has_upstream_target = upstream.has_upstream_target,
             .upstream_target = upstream.upstream_target,
+            .duplicate_filter = &upstream.duplicate_shares,
+            .upstream_extranonce_len = upstream.session_extranonce.size(),
         });
 
     if (eval.decision == IntermediaryShareDecision::REJECT) {

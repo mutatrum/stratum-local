@@ -42,6 +42,7 @@ RegistrationOutcome evaluate_session_registration(
     }
 
     session.registered = true;
+    session.registered_at = std::chrono::steady_clock::now();
 
     const bool send_initial_target =
         (session.nominal_hash_rate > 0 || policy.initial_target_for_zero_nominal);

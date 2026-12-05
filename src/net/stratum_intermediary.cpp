@@ -118,6 +118,16 @@ IntermediaryShareEvaluation evaluate_intermediary_share(
         return out;
     }
 
+    // Ensure chaining E_up || minerExtranonce_down stays within the 16-byte wire cap upstream.
+    if (opts.upstream_extranonce_len > 0 &&
+        core.miner_extranonce.size() + opts.upstream_extranonce_len > MAX_MINER_EXTRANONCE_LEN) {
+        out.decision = IntermediaryShareDecision::REJECT;
+        out.immediate_result.status = stratum::capnp::ShareStatus::REJECTED;
+        out.immediate_result.reason = "invalid-extranonce-prefix";
+        out.immediate_result.block_found = false;
+        return out;
+    }
+
     out.full_miner_extranonce = std::move(core.miner_extranonce);
     out.resolved_version = core.resolved_version;
     out.resolved_ntime = core.resolved_ntime;
@@ -155,6 +165,16 @@ IntermediaryShareEvaluation evaluate_intermediary_share(
         out.immediate_result.reason = (out.pow.share_diff < 0.1) ? "pow-failure" : "low-difficulty";
         out.immediate_result.block_found = false;
         out.immediate_result.validated_diff = out.pow.share_diff;
+        return out;
+    }
+
+    if (opts.duplicate_filter != nullptr &&
+        !opts.duplicate_filter->checkAndInsert(out.pow.header_hash)) {
+        out.decision = IntermediaryShareDecision::REJECT;
+        out.immediate_result.status = stratum::capnp::ShareStatus::REJECTED;
+        out.immediate_result.reason = "duplicate";
+        out.immediate_result.block_found = false;
+        out.immediate_result.validated_diff = 0.0;
         return out;
     }
 

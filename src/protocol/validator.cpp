@@ -24,7 +24,7 @@ std::unordered_set<uint32_t> StratumValidator::upsertAndPruneJobs(
             }
         }
         m_active_tip_prev_hash = job.prev_hash;
-        m_seen_share_hashes.clear();
+        m_duplicate_shares.clear();
     }
     m_stale_tip_job_ids.erase(job.job_id);
     m_active_jobs[job.job_id] = job;
@@ -57,7 +57,7 @@ void StratumValidator::clearJobs() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_active_jobs.clear();
     m_stale_tip_job_ids.clear();
-    m_seen_share_hashes.clear();
+    m_duplicate_shares.clear();
 }
 
 std::optional<MiningJobData> StratumValidator::getJob(uint32_t job_id) const {
@@ -455,13 +455,13 @@ ValidatedShare StratumValidator::validateShare(
 
     // 6. Per-Tip Duplicate Share Detection
     {
-        std::string hash_key(reinterpret_cast<const char*>(out.header_hash.data()), out.header_hash.size());
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (job.prev_hash == m_active_tip_prev_hash) {
-            auto [_, inserted] = m_seen_share_hashes.insert(std::move(hash_key));
-            if (!inserted) {
-                return reject(stratum::capnp::ShareStatus::REJECTED, "duplicate", "duplicate header hash");
-            }
+        bool on_active_tip = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            on_active_tip = (job.prev_hash == m_active_tip_prev_hash);
+        }
+        if (on_active_tip && !m_duplicate_shares.checkAndInsert(out.header_hash)) {
+            return reject(stratum::capnp::ShareStatus::REJECTED, "duplicate", "duplicate header hash");
         }
     }
 

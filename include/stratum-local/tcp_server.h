@@ -123,6 +123,8 @@ public:
 
     // Async timer for socket inactivity / handshake timeouts
     void setTimer(kj::Timer* timer);
+    void setMaxConnections(size_t max_connections);
+    size_t getMaxConnections() const { return m_max_connections.load(std::memory_order_relaxed); }
     kj::Timer* getTimer() const { return m_timer; }
     void setInactivityTimeout(uint32_t seconds) { m_inactivity_timeout_seconds = seconds; }
     uint32_t getInactivityTimeout() const { return m_inactivity_timeout_seconds; }
@@ -257,6 +259,7 @@ private:
     std::string m_server_identity;
     std::string m_server_agent{"sl-server/" STRATUM_LOCAL_VERSION};
     uint64_t m_max_hashrate{0};
+    std::atomic<size_t> m_max_connections{0};
     kj::Timer* m_timer{nullptr};
     uint32_t m_inactivity_timeout_seconds{180};
     std::atomic<bool> m_initial_target_for_zero_nominal{false};
@@ -311,6 +314,7 @@ struct ServerInitOptions {
     bool enable_mining_ticker{true};
     bool init_default_slicer{false};
     std::string stats_file{};
+    size_t max_connections{0}; // Internal: 0 = default_connection_cap()
 };
 
 /**

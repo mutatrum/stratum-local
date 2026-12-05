@@ -1110,6 +1110,71 @@ void test_upstream_connection_silence_watchdog() {
     std::cout << "  [PASS] UpstreamConnection read-silence watchdog disconnects silent peers and preserves active peers." << std::endl;
 }
 
+void test_connection_cap_and_from_hex() {
+    std::cout << "[RUN] test_connection_cap_and_from_hex..." << std::endl;
+
+    // 1. Strict non-throwing from_hex validation
+    assert(stratum_local::from_hex(" f").empty());
+    assert(stratum_local::from_hex("+f").empty());
+    assert(stratum_local::from_hex("-1").empty());
+    assert(stratum_local::from_hex("zz").empty());
+    assert(stratum_local::from_hex("0").empty());
+    auto ok = stratum_local::from_hex("0a1B");
+    assert(ok.size() == 2 && ok[0] == 0x0a && ok[1] == 0x1b);
+
+    // 1b. Duplicate filter: a share on another tip must not reopen a replay window,
+    // and one generation rollover must not forget recent shares.
+    {
+        stratum_local::DuplicateShareFilter filter(2);
+        std::array<uint8_t, 32> a{}, b{}, c{};
+        a[0] = 1; b[0] = 2; c[0] = 3;
+        assert(filter.checkAndInsert(a));
+        assert(filter.checkAndInsert(b));
+        assert(filter.checkAndInsert(c)); // rolls the generation
+        assert(!filter.checkAndInsert(a));
+        assert(!filter.checkAndInsert(b));
+        assert(!filter.checkAndInsert(c));
+    }
+
+    // 1c. Rate-limited logger helper fires immediately once, then suppresses within the window.
+    {
+        std::atomic<int64_t> last_warn{-1};
+        assert(stratum_local::should_log_rate_limited(last_warn, 60));
+        assert(!stratum_local::should_log_rate_limited(last_warn, 60));
+    }
+
+    // 2. Hard connection cap drops excess idle connections without killing the listener
+    auto io_context = kj::setupAsyncIo();
+    auto& wait_scope = io_context.waitScope;
+    stratum_local::StratumServer server(0);
+    server.setTimer(&io_context.provider->getTimer());
+    server.setMaxConnections(2);
+
+    auto pipe1 = io_context.provider->newTwoWayPipe();
+    auto pipe2 = io_context.provider->newTwoWayPipe();
+    auto pipe3 = io_context.provider->newTwoWayPipe();
+
+    auto t1 = server.acceptSession(kj::mv(pipe1.ends[0])).eagerlyEvaluate([](kj::Exception&&) {});
+    auto t2 = server.acceptSession(kj::mv(pipe2.ends[0])).eagerlyEvaluate([](kj::Exception&&) {});
+    // 3rd connection exceeds cap=2 and must be dropped immediately
+    server.acceptSession(kj::mv(pipe3.ends[0])).wait(wait_scope);
+    uint8_t probe = 0;
+    assert(pipe3.ends[1]->tryRead(&probe, 1, 1).wait(wait_scope) == 0);
+
+    // Closing one of the first two frees a slot for a new connection
+    pipe1.ends[1] = nullptr;
+    io_context.provider->getTimer().afterDelay(20 * kj::MILLISECONDS).wait(wait_scope);
+    auto pipe4 = io_context.provider->newTwoWayPipe();
+    auto t4 = server.acceptSession(kj::mv(pipe4.ends[0])).eagerlyEvaluate([](kj::Exception&&) {});
+    pipe2.ends[1] = nullptr;
+    pipe4.ends[1] = nullptr;
+    io_context.provider->getTimer().afterDelay(20 * kj::MILLISECONDS).wait(wait_scope);
+    t1 = kj::READY_NOW;
+    t2 = kj::READY_NOW;
+    t4 = kj::READY_NOW;
+    std::cout << "  [PASS] Connection cap and strict from_hex verified." << std::endl;
+}
+
 int main() {
     test_tcp_server_lifecycle();
     test_tcp_server_hashrate_cap();
@@ -1123,6 +1188,7 @@ int main() {
     test_invalid_frames_close_connection();
     test_validator_outage_clear_and_hard_expiry();
     test_upstream_connection_silence_watchdog();
+    test_connection_cap_and_from_hex();
     std::cout << "[SUCCESS] test_tcp_server completed successfully." << std::endl;
     return 0;
 }

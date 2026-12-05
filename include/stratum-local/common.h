@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 #include <span>
@@ -9,7 +10,9 @@
 #include <string_view>
 #include <optional>
 #include <list>
+#include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <chrono>
 
 #include "stratum-local/job.h"
@@ -689,6 +692,66 @@ private:
     uint64_t m_last_shares_accepted{0};
     uint64_t m_last_shares_rejected{0};
     double m_last_difficulty_accepted{0.0};
+};
+
+// Connection cap that stays below the soft RLIMIT_NOFILE (rlim_cur - 128, at most 65536).
+size_t default_connection_cap();
+
+// Returns true at most once per `interval_sec` seconds (always true on first call when initialized to -1).
+inline bool should_log_rate_limited(std::atomic<int64_t>& last_warn_sec, int64_t interval_sec = 5) {
+    auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    int64_t prev = last_warn_sec.load(std::memory_order_relaxed);
+    return (prev < 0 || now_sec - prev >= interval_sec) &&
+           last_warn_sec.compare_exchange_strong(prev, now_sec);
+}
+
+/**
+ * Duplicate share detector keyed by 32-byte block header hash. The header
+ * commits to the previous block, so entries never collide across tips and the
+ * filter needs no reset that a submitted share could trigger. Uses a
+ * two-generation bounded set so memory stays capped without a full-clear
+ * replay window.
+ */
+class DuplicateShareFilter {
+public:
+    // 65,536 entries per generation covers the 120s job-retention window up to
+    // ~546 shares/s (~5,000 miners at 10s vardiff) while bounding memory.
+    explicit DuplicateShareFilter(size_t max_entries_per_gen = 65536)
+        : m_max_entries_per_gen(max_entries_per_gen) {}
+
+    // Returns true if inserted (new share), false if duplicate.
+    bool checkAndInsert(const std::array<uint8_t, 32>& header_hash) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_current.contains(header_hash) || m_previous.contains(header_hash)) {
+            return false;
+        }
+        if (m_current.size() >= m_max_entries_per_gen) {
+            m_previous = std::move(m_current);
+            m_current.clear();
+        }
+        m_current.insert(header_hash);
+        return true;
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_current.clear();
+        m_previous.clear();
+    }
+
+private:
+    struct HeaderHashHasher {
+        size_t operator()(const std::array<uint8_t, 32>& hash) const noexcept {
+            return std::hash<std::string_view>{}(
+                std::string_view(reinterpret_cast<const char*>(hash.data()), hash.size()));
+        }
+    };
+
+    size_t m_max_entries_per_gen;
+    std::mutex m_mutex;
+    std::unordered_set<std::array<uint8_t, 32>, HeaderHashHasher> m_current;
+    std::unordered_set<std::array<uint8_t, 32>, HeaderHashHasher> m_previous;
 };
 
 } // namespace stratum_local

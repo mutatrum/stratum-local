@@ -25,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace stratum_local {
@@ -132,6 +133,7 @@ public:
 
     void insert(uint32_t job_id, Entry entry, size_t group = 0) {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_stale_tip_job_ids.erase(job_id);
         if (m_entries.contains(job_id)) {
             for (auto& [grp, hist] : m_group_history) {
                 (void)grp;
@@ -148,6 +150,36 @@ public:
         }
     }
 
+    // Tracks the active chain tip per group. When prev_hash changes for group,
+    // evicts all prior-tip entries in that group and marks them stale-prevhash.
+    void updateTip(const std::array<uint8_t, 32>& prev_hash, size_t group = 0) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto tip_it = m_group_tip.find(group);
+        if (tip_it != m_group_tip.end() && tip_it->second != prev_hash) {
+            auto hit = m_group_history.find(group);
+            if (hit != m_group_history.end()) {
+                for (uint32_t old_id : hit->second) {
+                    m_entries.erase(old_id);
+                    if (m_stale_tip_job_ids.insert(old_id).second) {
+                        m_stale_tip_order.push_back(old_id);
+                        while (m_stale_tip_order.size() > kMaxStaleTipIds) {
+                            uint32_t drop_id = m_stale_tip_order.front();
+                            m_stale_tip_order.pop_front();
+                            m_stale_tip_job_ids.erase(drop_id);
+                        }
+                    }
+                }
+                hit->second.clear();
+            }
+        }
+        m_group_tip[group] = prev_hash;
+    }
+
+    bool isStaleTip(uint32_t job_id) const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_stale_tip_job_ids.contains(job_id);
+    }
+
     std::optional<Entry> find(uint32_t job_id) const {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_entries.find(job_id);
@@ -160,13 +192,13 @@ public:
     void clearGroup(size_t group) {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto hit = m_group_history.find(group);
-        if (hit == m_group_history.end()) {
-            return;
+        if (hit != m_group_history.end()) {
+            for (uint32_t id : hit->second) {
+                m_entries.erase(id);
+            }
+            hit->second.clear();
         }
-        for (uint32_t id : hit->second) {
-            m_entries.erase(id);
-        }
-        hit->second.clear();
+        m_group_tip.erase(group);
     }
 
     template <typename Pred>
@@ -192,6 +224,9 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_entries.clear();
         m_group_history.clear();
+        m_group_tip.clear();
+        m_stale_tip_job_ids.clear();
+        m_stale_tip_order.clear();
     }
 
     size_t size() const {
@@ -200,11 +235,16 @@ public:
     }
 
 private:
+    static constexpr size_t kMaxStaleTipIds = 256;
+
     size_t m_max_per_group;
     mutable std::mutex m_mutex;
     uint32_t m_next_job_id{1};
     std::unordered_map<uint32_t, Entry> m_entries;
     std::unordered_map<size_t, std::deque<uint32_t>> m_group_history;
+    std::unordered_map<size_t, std::array<uint8_t, 32>> m_group_tip;
+    std::unordered_set<uint32_t> m_stale_tip_job_ids;
+    std::deque<uint32_t> m_stale_tip_order;
 };
 
 /**
@@ -269,6 +309,12 @@ struct IntermediaryShareEvalOptions {
     bool allow_non_standard_payouts{false};
     bool has_upstream_target{false};
     std::array<uint8_t, 32> upstream_target{target_from_difficulty(1.0)};
+    // Optional per-tip duplicate share filter (checked after PoW passes, before absorb/forward).
+    DuplicateShareFilter* duplicate_filter{nullptr};
+    // Length of the upstream sessionExtranonce prefix that will be prepended on forward.
+    // Downstream minerExtranonce is capped at MAX_MINER_EXTRANONCE_LEN - upstream_extranonce_len
+    // so forwarded shares never exceed the 16-byte wire bound upstream.
+    size_t upstream_extranonce_len{0};
 };
 
 struct IntermediaryShareEvaluation {

@@ -44,6 +44,11 @@ public:
     // Logs a structured summary of the resolved topology and wiring.
     static void logTopologySummary(const TopologyConfig& config);
 
+    // Counts components exposing at least one non-inproc external listener.
+    static size_t countExternalListeners(const TopologyConfig& config);
+    // Per-component connection cap when splitting RLIMIT_NOFILE across external listeners.
+    static size_t externalListenerCap(const TopologyConfig& config);
+
     size_t componentCount() const { return m_config.nodes.size(); }
 
 private:

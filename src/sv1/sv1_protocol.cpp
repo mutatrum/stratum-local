@@ -291,6 +291,7 @@ bool Sv1Protocol::parse_subscribe_response(
 
     // Element 1 is extranonce1 hex
     out_res.extranonce1 = from_hex(elems[1]);
+    if (out_res.extranonce1.empty() && !elems[1].empty()) return false; // not hex
 
     // Element 2 is extranonce2_size
     auto en2_sz = parse_uint32(elems[2], true);

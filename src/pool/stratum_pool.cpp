@@ -104,6 +104,7 @@ StratumPool::StratumPool(kj::AsyncIoContext& context, PoolConfig config)
             .enable_mining_ticker = true,
             .init_default_slicer = true,
             .stats_file = m_config.stats_file,
+            .max_connections = m_config.max_connections,
         },
         IntermediaryDownstreamCallbacks{
             .on_register = [this](std::shared_ptr<ClientSession> session,
@@ -219,7 +220,6 @@ void StratumPool::onUpstreamDisconnect(bool was_connected) {
     {
         std::lock_guard<std::mutex> lock(m_template_mutex);
         m_latest_broadcast_job.reset();
-        m_has_active_tip = false;
     }
 }
 
@@ -397,22 +397,9 @@ void StratumPool::synthesizeAndBroadcastJob(const stratum::capnp::MiningJob::Rea
 
     auto job_shared = makeJobBuffer(std::move(payload));
     const uint32_t job_id = job_data.job_id;
+    m_jobs.updateTip(job_data.prev_hash);
     {
         std::lock_guard<std::mutex> lock(m_template_mutex);
-        if (m_has_active_tip && job_data.prev_hash != m_active_tip_prev_hash) {
-            m_stale_tip_job_ids.clear();
-            const auto new_tip = job_data.prev_hash;
-            m_jobs.eraseIf([this, &new_tip](const auto& entry) {
-                if (entry->downstream_job.prev_hash != new_tip) {
-                    m_stale_tip_job_ids.insert(entry->downstream_job.job_id);
-                    return true;
-                }
-                return false;
-            });
-        }
-        m_stale_tip_job_ids.erase(job_id);
-        m_active_tip_prev_hash = job_data.prev_hash;
-        m_has_active_tip = true;
         m_latest_broadcast_job = job_shared;
     }
 
@@ -533,11 +520,7 @@ kj::Promise<StratumTcpServer::ShareResult> StratumPool::handleDownstreamShare(
 
     auto cached_opt = m_jobs.find(share.getJobId());
     if (!cached_opt.has_value() || !*cached_opt) {
-        bool is_stale_tip = false;
-        {
-            std::lock_guard<std::mutex> lock(m_template_mutex);
-            is_stale_tip = m_stale_tip_job_ids.contains(share.getJobId());
-        }
+        const bool is_stale_tip = m_jobs.isStaleTip(share.getJobId());
         m_ledger.recordRejectedShare();
         StratumTcpServer::ShareResult res;
         res.status = stratum::capnp::ShareStatus::STALE;
@@ -556,6 +539,8 @@ kj::Promise<StratumTcpServer::ShareResult> StratumPool::handleDownstreamShare(
             .allow_non_standard_payouts = m_config.allow_non_standard_payouts,
             .has_upstream_target = m_upstream.has_upstream_target,
             .upstream_target = m_upstream.upstream_target,
+            .duplicate_filter = &m_duplicate_shares,
+            .upstream_extranonce_len = m_upstream.session_extranonce.size(),
         });
 
     if (eval.decision == IntermediaryShareDecision::REJECT) {

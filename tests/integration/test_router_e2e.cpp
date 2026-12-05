@@ -200,7 +200,8 @@ stratum::capnp::ShareStatus submit_share_status(
     kj::WaitScope& wait_scope, const uint8_t* extranonce = nullptr,
     size_t extranonce_size = 0, uint32_t nonce = 1,
     std::span<const uint8_t> graffiti = {},
-    uint32_t coinbase_weight_need = 2000) {
+    uint32_t coinbase_weight_need = 2000,
+    std::string* out_reason = nullptr) {
     static constexpr uint8_t kDefaultExtranonce[2] = {0x00, 0x01};
     const uint8_t* en_ptr = (extranonce != nullptr && extranonce_size > 0) ? extranonce : kDefaultExtranonce;
     const size_t en_len = (extranonce != nullptr && extranonce_size > 0) ? extranonce_size : sizeof(kDefaultExtranonce);
@@ -235,6 +236,9 @@ stratum::capnp::ShareStatus submit_share_status(
             continue;
         }
         assert(msg.isShareResponse());
+        if (out_reason != nullptr) {
+            *out_reason = msg.getShareResponse().getReason().cStr();
+        }
         return msg.getShareResponse().getStatus();
     }
 }
@@ -373,18 +377,17 @@ void test_router_priority_e2e() {
     assert(primary_received_extranonce[4] == 0x33);
     std::cout << "  [PASS] Primary upstream verified share with associative extranonce chaining" << std::endl;
 
-    // Retransmissions are forwarded again; the upstream is expected to flag the
-    // repeat, and the router keeps no filter for it.
-    submit_share(*client, 13, initial.job_id, wait_scope,
-                 en_112233, sizeof(en_112233), 0x02);
-    assert(primary_share_count == 2);
-    // The router restates the largest need seen on this job, including on shares
-    // that carry no report of their own.
-    assert(primary_received_need == 2400);
+    // Duplicate shares (same header hash on the same tip) are rejected locally
+    // by the router's per-tip duplicate filter without forwarding upstream.
+    assert(submit_share_status(*client, 13, initial.job_id, wait_scope,
+                               en_112233, sizeof(en_112233), 0x02) == stratum::capnp::ShareStatus::REJECTED);
+    assert(primary_share_count == 1);
+    // Distinct shares are forwarded and restate the largest need seen on this job.
     submit_share(*client, 14, initial.job_id, wait_scope,
-                 en_112233, sizeof(en_112233), 0x03);
-    assert(primary_share_count == 3);
-    std::cout << "  [PASS] Retransmitted shares reach the upstream" << std::endl;
+                 en_112233, sizeof(en_112233), 0x100);
+    assert(primary_share_count == 2);
+    assert(primary_received_need == 2400);
+    std::cout << "  [PASS] Duplicate shares rejected locally; distinct shares forwarded with need" << std::endl;
 
     primary_receiver = nullptr;
     primary_server.disconnectAllSessions();
@@ -835,8 +838,8 @@ void test_router_closed_job_scriptsig_length_e2e() {
     auto io_context = kj::setupAsyncIo();
     auto& wait_scope = io_context.waitScope;
 
-    const uint16_t upstream_port = 29820;
-    const uint16_t router_port = 29821;
+    const uint16_t upstream_port = 29840;
+    const uint16_t router_port = 29841;
 
     stratum_local::StratumTcpServer upstream_server(upstream_port);
     upstream_server.setCurrentJob(makeJobBuffer(make_job_bytes(1, 111000000ULL)));
@@ -1182,9 +1185,9 @@ void test_router_silent_primary_watchdog_failover_e2e() {
     auto& wait_scope = io_context.waitScope;
     auto& timer = io_context.provider->getTimer();
 
-    const uint16_t p1_port = 29821;
-    const uint16_t p2_port = 29822;
-    const uint16_t router_port = 29823;
+    const uint16_t p1_port = 29842;
+    const uint16_t p2_port = 29843;
+    const uint16_t router_port = 29844;
 
     stratum_local::StratumTcpServer p1_server(p1_port);
     p1_server.setCurrentJob(makeJobBuffer(make_job_bytes(1, 111000000ULL)));
@@ -1319,6 +1322,56 @@ void test_router_self_loop_e2e() {
     router->stop();
 }
 
+void test_router_stale_prevhash_rejection_e2e() {
+    std::cout << "[RUN] test_router_stale_prevhash_rejection_e2e..." << std::endl;
+
+    auto io_context = kj::setupAsyncIo();
+    auto& wait_scope = io_context.waitScope;
+    auto& timer = io_context.provider->getTimer();
+
+    const uint16_t upstream_port = 29832;
+    const uint16_t router_port = 29833;
+
+    stratum_local::StratumTcpServer upstream_server(upstream_port);
+    upstream_server.setCurrentJob(makeJobBuffer(make_job_bytes(1, 312500000ULL, 0x11, 840001)));
+    auto up_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", upstream_port).wait(wait_scope);
+    auto up_rx = up_addr->listen();
+    runServerAcceptLoop(*up_rx, upstream_server).detach([](kj::Exception&&) {});
+
+    stratum_local::RouterConfig config;
+    config.upstreams = {upstream("tcp://127.0.0.1:" + std::to_string(upstream_port), 1.0)};
+    config.listen_endpoints = {stratum_local::Endpoint::parse(
+        "tcp://127.0.0.1:" + std::to_string(router_port))};
+    config.mode = stratum_local::RouterMode::WEIGHTED;
+
+    auto router = std::make_unique<stratum_local::StratumRouter>(io_context, config);
+    router->start().detach([](kj::Exception&&) {});
+    timer.afterDelay(100 * kj::MILLISECONDS).wait(wait_scope);
+
+    auto client_addr = io_context.provider->getNetwork()
+        .parseAddress("127.0.0.1", router_port).wait(wait_scope);
+    auto miner = client_addr->connect().wait(wait_scope);
+    auto job1 = register_miner(*miner, "stale_checker", 100000000000ULL, wait_scope);
+
+    // Advance upstream to a new prevhash/height.
+    upstream_server.queueBroadcast(makeJobBuffer(make_job_bytes(2, 312500000ULL, 0x22, 840002)));
+    upstream_server.processPendingBroadcasts();
+    auto [job2_id, job2_sats] = read_job(*miner, wait_scope);
+    (void)job2_sats;
+    assert(job2_id != job1.job_id);
+
+    // Submitting against job1 (previous tip) must be rejected as STALE / stale-prevhash.
+    const uint8_t en[3] = {0x00, 0x11, 0x22};
+    std::string reason;
+    auto st = submit_share_status(
+        *miner, 1, job1.job_id, wait_scope, en, sizeof(en), 0x10, {}, 2000, &reason);
+    assert(st == stratum::capnp::ShareStatus::STALE);
+    assert(reason == "stale-prevhash");
+    std::cout << "  [PASS] Router evicted prior-tip virtual jobs and returned STALE (stale-prevhash)" << std::endl;
+
+    router->stop();
+}
+
 int main() {
     test_router_priority_e2e();
     test_router_highest_reward_policy();
@@ -1333,6 +1386,7 @@ int main() {
     test_router_downstream_one_way_ceiling_e2e();
     test_router_silent_primary_watchdog_failover_e2e();
     test_router_self_loop_e2e();
+    test_router_stale_prevhash_rejection_e2e();
     std::cout << "\n>>> ALL ROUTER TESTS PASSED! <<<\n" << std::endl;
     return 0;
 }

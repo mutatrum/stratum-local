@@ -183,6 +183,11 @@ std::optional<SubAllocation> PrefixSlicer::allocate(
 
     uint8_t slot_bytes = (m_slot_bytes > 0) ? m_slot_bytes : slot_encoded_length(slot);
 
+    // Variable-length Tier 3 ceiling: 270,549,120 distinct prefix-free slots.
+    if (m_slot_bytes == 0 && slot >= 270549120U) {
+        return std::nullopt;
+    }
+
     // Fixed slot size overflow protection
     if (m_slot_bytes > 0 && m_slot_bytes < 4) {
         uint64_t max_fixed_slots = 1ULL << (8 * m_slot_bytes);
@@ -229,7 +234,8 @@ std::optional<SubAllocation> PrefixSlicer::allocate(
 
 void PrefixSlicer::release(
     const SubAllocation& alloc,
-    std::chrono::steady_clock::time_point now) {
+    std::chrono::steady_clock::time_point now,
+    bool quarantine) {
     std::lock_guard<std::mutex> lock(m_mutex);
     advance_quarantine_locked(now);
 
@@ -240,7 +246,7 @@ void PrefixSlicer::release(
         if (m_active_count > 0) {
             m_active_count--;
         }
-        if (m_bucket_interval.count() <= 0) {
+        if (!quarantine || m_bucket_interval.count() <= 0) {
             m_bitmap[word_idx] &= ~(1ULL << bit_idx);
             trim_bitmap_locked();
         } else {

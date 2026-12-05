@@ -31,6 +31,7 @@ struct SessionProtocolState {
     std::optional<SubAllocation> prefix_alloc;
     std::array<uint8_t, 32> target{};
     VardiffSessionState vardiff_state;
+    std::chrono::steady_clock::time_point registered_at{};
 };
 
 struct RegistrationPolicy {

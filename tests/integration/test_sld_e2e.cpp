@@ -153,6 +153,13 @@ socket = /tmp/nonexistent-mining.sock
     assert(pool_node.pool.upstream_endpoint.to_string() == "inproc://tag.banner");
     assert(pool_node.pool.listen_endpoint.to_string() == "tcp://127.0.0.1:13335");
 
+    // Verify external-listener counting ignores inproc://-only nodes
+    // (external: observer.web, sv1-listener.asics, pool.friends, router.main = 4;
+    //  internal: tag.banner, sv1-upstream.backup, server.node1 = 3).
+    assert(SldDaemon::countExternalListeners(cfg) == 4);
+    assert(SldDaemon::externalListenerCap(cfg) ==
+           std::max<size_t>(1, default_connection_cap() / 4));
+
     std::remove(path.c_str());
     std::cout << "  [PASS] Topology parsing, symbolic wiring, and topological sort verified." << std::endl;
 }

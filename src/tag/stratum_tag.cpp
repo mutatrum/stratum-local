@@ -203,6 +203,7 @@ StratumTag::StratumTag(kj::AsyncIoContext& context, TagConfig config)
             .enable_mining_ticker = true,
             .init_default_slicer = true,
             .stats_file = m_config.stats_file,
+            .max_connections = m_config.max_connections,
         },
         IntermediaryDownstreamCallbacks{
             .on_register = [this](std::shared_ptr<ClientSession> session,
@@ -293,6 +294,10 @@ bool StratumTag::rebuildActiveTagOutputsLocked(const std::vector<std::vector<uin
     uint16_t new_count = 0;
 
     auto append_one = [&](const std::vector<uint8_t>& payload) -> bool {
+        if (new_count == UINT16_MAX) {
+            SL_LOG_WARN("[TAG] Ignoring OP_RETURN payload: UInt16 output count limit reached");
+            return false;
+        }
         std::vector<uint8_t> txout;
         std::string err;
         if (!build_op_return_txout(payload, m_config.allow_non_standard_payouts, txout, err)) {
@@ -337,6 +342,13 @@ bool StratumTag::loadPayloadFileLocked(bool log_changes) {
             }
             return changed;
         }
+        return false;
+    }
+
+    auto fsize = std::filesystem::file_size(m_config.payload_file, ec);
+    if (!ec && fsize > MAX_FRAME_SIZE) {
+        SL_LOG_WARN("[TAG] Payload file " << m_config.payload_file
+                    << " exceeds 1 MiB ceiling (" << fsize << " bytes); keeping previous payloads");
         return false;
     }
 
@@ -426,6 +438,19 @@ void StratumTag::handleUpstreamMessage(const stratum::capnp::StratumMessage::Rea
         synthesizeAndBroadcastJob(job_data);
     } else if (msg.isSetTarget()) {
         m_upstream.applySetTarget(msg.getSetTarget(), upstream_name());
+        if (m_downstream_server && m_upstream.has_upstream_target) {
+            double up_diff = difficulty_from_target(m_upstream.upstream_target);
+            if (up_diff > 0.0) {
+                if (auto engine = m_downstream_server->getVardiffEngine()) {
+                    auto cfg = engine->getConfig();
+                    cfg.max_difficulty = std::min(m_config.vardiff.max_difficulty, up_diff);
+                    cfg.min_difficulty = std::min(m_config.vardiff.min_difficulty, cfg.max_difficulty);
+                    cfg.initial_difficulty = std::min(m_config.vardiff.initial_difficulty, cfg.max_difficulty);
+                    engine->setConfig(cfg);
+                }
+                m_downstream_server->clampTargetCeilingForAll(up_diff, m_upstream.upstream_target);
+            }
+        }
     } else if (msg.isShareResponse()) {
         m_share_tracker.handleShareResponse(0, msg.getShareResponse());
     }
@@ -440,7 +465,6 @@ void StratumTag::onUpstreamDisconnect(bool was_connected) {
         std::lock_guard<std::mutex> lock(m_template_mutex);
         m_latest_upstream_job.reset();
         m_latest_broadcast_job.reset();
-        m_has_active_tip = false;
     }
 }
 
@@ -542,22 +566,9 @@ void StratumTag::synthesizeAndBroadcastJob(const MiningJobData& upstream_job) {
     }
 
     auto job_shared = makeJobBuffer(std::move(payload));
+    m_jobs.updateTip(job_data.prev_hash);
     {
         std::lock_guard<std::mutex> lock(m_template_mutex);
-        if (m_has_active_tip && job_data.prev_hash != m_active_tip_prev_hash) {
-            m_stale_tip_job_ids.clear();
-            const auto new_tip = job_data.prev_hash;
-            m_jobs.eraseIf([this, &new_tip](const auto& entry) {
-                if (entry->downstream_job.prev_hash != new_tip) {
-                    m_stale_tip_job_ids.insert(entry->downstream_job.job_id);
-                    return true;
-                }
-                return false;
-            });
-        }
-        m_stale_tip_job_ids.erase(job_data.job_id);
-        m_active_tip_prev_hash = job_data.prev_hash;
-        m_has_active_tip = true;
         m_latest_broadcast_job = job_shared;
     }
 
@@ -617,11 +628,7 @@ kj::Promise<StratumTcpServer::ShareResult> StratumTag::handleDownstreamShare(
 
     auto cached_opt = m_jobs.find(share.getJobId());
     if (!cached_opt.has_value() || !*cached_opt) {
-        bool is_stale_tip = false;
-        {
-            std::lock_guard<std::mutex> lock(m_template_mutex);
-            is_stale_tip = m_stale_tip_job_ids.contains(share.getJobId());
-        }
+        const bool is_stale_tip = m_jobs.isStaleTip(share.getJobId());
         StratumTcpServer::ShareResult res;
         res.status = stratum::capnp::ShareStatus::STALE;
         res.reason = is_stale_tip ? "stale-prevhash" : "stale-job";
@@ -629,6 +636,13 @@ kj::Promise<StratumTcpServer::ShareResult> StratumTag::handleDownstreamShare(
     }
     const auto cached_ptr = *cached_opt;
     const auto& cached = *cached_ptr;
+
+    if (static_cast<uint32_t>(share.getMinerVoutCount()) + cached.tag_vout_count > UINT16_MAX) {
+        StratumTcpServer::ShareResult res;
+        res.status = stratum::capnp::ShareStatus::REJECTED;
+        res.reason = "bad-vout-count";
+        return kj::Promise<StratumTcpServer::ShareResult>(res);
+    }
 
     auto eval = evaluate_intermediary_share(
         share,
@@ -639,6 +653,8 @@ kj::Promise<StratumTcpServer::ShareResult> StratumTag::handleDownstreamShare(
             .allow_non_standard_payouts = m_config.allow_non_standard_payouts,
             .has_upstream_target = m_upstream.has_upstream_target,
             .upstream_target = m_upstream.upstream_target,
+            .duplicate_filter = &m_duplicate_shares,
+            .upstream_extranonce_len = m_upstream.session_extranonce.size(),
         });
 
     if (eval.decision == IntermediaryShareDecision::REJECT) {

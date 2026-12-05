@@ -114,6 +114,7 @@ public:
 
         uint64_t allocated_hashrate{0};
         size_t worker_count{0};
+        DuplicateShareFilter duplicate_shares;
     };
 
 private:

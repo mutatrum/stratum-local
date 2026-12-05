@@ -41,6 +41,7 @@ struct WsClientSession : SessionProtocolState {
 
     kj::WebSocket* ws{nullptr};
     bool is_closed{false};
+    size_t pending_outbound{0};
     kj::Promise<void> outbound_chain{kj::READY_NOW};
 };
 
@@ -80,6 +81,12 @@ public:
     // Configuration
     void setAcceptShares(bool accept) { m_accept_shares = accept; }
     bool isAcceptSharesEnabled() const { return m_accept_shares; }
+    void setMaxConnections(size_t max_connections) {
+        m_max_connections.store(max_connections, std::memory_order_relaxed);
+    }
+    size_t getMaxConnections() const {
+        return m_max_connections.load(std::memory_order_relaxed);
+    }
 
     void setNetworkMagic(uint32_t magic) {
         m_network_magic = magic;
@@ -186,6 +193,7 @@ private:
     bool m_accept_shares{false};
     std::vector<std::string> m_allowed_origins;
     std::atomic<uint64_t> m_next_client_id{1};
+    std::atomic<size_t> m_max_connections{0};
 
     kj::HttpHeaderTable::Builder m_header_table_builder;
     kj::HttpHeaderId m_hdr_sec_websocket_protocol;

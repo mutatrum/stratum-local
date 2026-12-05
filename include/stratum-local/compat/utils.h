@@ -11,18 +11,17 @@ extern "C" {
 
 void sha256_bin(const uint8_t *data, size_t data_len, uint8_t dest[32]);
 
+static inline int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 static inline int hex_decode_byte(const char *hex) {
     if (!hex[0] || !hex[1]) return -1;
-    char h0 = hex[0], h1 = hex[1];
-    int v0 = -1, v1 = -1;
-    if (h0 >= '0' && h0 <= '9') v0 = h0 - '0';
-    else if (h0 >= 'a' && h0 <= 'f') v0 = h0 - 'a' + 10;
-    else if (h0 >= 'A' && h0 <= 'F') v0 = h0 - 'A' + 10;
-
-    if (h1 >= '0' && h1 <= '9') v1 = h1 - '0';
-    else if (h1 >= 'a' && h1 <= 'f') v1 = h1 - 'a' + 10;
-    else if (h1 >= 'A' && h1 <= 'F') v1 = h1 - 'A' + 10;
-
+    int v0 = hex_nibble(hex[0]);
+    int v1 = hex_nibble(hex[1]);
     if (v0 < 0 || v1 < 0) return -1;
     return (v0 << 4) | v1;
 }

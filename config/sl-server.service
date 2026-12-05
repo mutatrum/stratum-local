@@ -16,6 +16,7 @@ RuntimeDirectoryPreserve=yes
 ExecStart=/usr/local/bin/sl-server --config=/etc/sl/sl.conf
 Restart=always
 RestartSec=5s
+LimitNOFILE=65536
 
 # Sandboxing & Security Hardening
 ProtectSystem=strict

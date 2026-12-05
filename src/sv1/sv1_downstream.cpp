@@ -14,7 +14,6 @@ namespace {
 
 constexpr size_t kMaxClientReadBufferBytes = 65536;
 constexpr size_t kMaxRecentJobs = 64;
-constexpr size_t kMaxSeenShareHashes = 65536;
 
 // The 8-bit downstream shareId space allows 256 unacknowledged shares in total.
 // Clients SHOULD also stay within 16 in-flight shares per session; the gateway
@@ -134,6 +133,10 @@ Sv1DownstreamGateway::Sv1DownstreamGateway(
     : m_context(context),
       m_config(std::move(config)),
       m_tasks(m_task_error_handler) {
+
+    m_max_connections.store(
+        m_config.max_connections > 0 ? m_config.max_connections : default_connection_cap(),
+        std::memory_order_relaxed);
 
     if (!m_config.graffiti.empty()) {
         SL_LOG_STARTUP("  graffiti: \"" << m_config.graffiti << "\" (active on open block templates)");
@@ -284,7 +287,7 @@ void Sv1DownstreamGateway::onUpstreamDisconnect(bool) {
         m_upstream_target_id = 0;
         m_has_job = false;
         m_recent_jobs.clear();
-        m_seen_share_hashes.clear();
+        m_duplicate_shares.clear();
     }
 
     std::vector<PendingShare> orphaned;
@@ -333,7 +336,7 @@ kj::Promise<void> Sv1DownstreamGateway::onUpstreamConnect(kj::AsyncIoStream& str
                 m_has_upstream_target = false;
                 m_has_job = false;
                 m_recent_jobs.clear();
-                m_seen_share_hashes.clear();
+                m_duplicate_shares.clear();
             }
             m_upstream_identity = std::move(info.server_identity);
             m_upstream_agent = std::move(info.server_agent);
@@ -441,7 +444,7 @@ void Sv1DownstreamGateway::handleUpstreamMessage(const stratum::capnp::StratumMe
             clean_jobs = (!m_has_job || jd.prev_hash != m_active_prev_hash);
             if (clean_jobs) {
                 m_active_prev_hash = jd.prev_hash;
-                m_seen_share_hashes.clear();
+                m_duplicate_shares.clear();
             }
             m_network_target = target_from_nbits(jd.nbits);
             m_current_job_version = jd.version;
@@ -622,13 +625,41 @@ kj::Promise<void> Sv1DownstreamGateway::acceptLoop(kj::ConnectionReceiver& recei
     if (!m_running.load()) {
         return kj::READY_NOW;
     }
-    return receiver.accept().then([this, &receiver](kj::Own<kj::AsyncIoStream> client_stream) {
-        m_tasks.add(handleClient(kj::mv(client_stream)));
-        return acceptLoop(receiver);
-    });
+    // accept() can throw synchronously (EMFILE); evalNow routes that to the error handler too.
+    return kj::evalNow([&receiver]() { return receiver.accept(); }).then(
+        [this, &receiver](kj::Own<kj::AsyncIoStream> client_stream) {
+            m_tasks.add(handleClient(kj::mv(client_stream)));
+            return acceptLoop(receiver);
+        },
+        [this, &receiver](kj::Exception&& e) -> kj::Promise<void> {
+            std::string_view desc(e.getDescription().cStr());
+            if (!m_running.load() ||
+                e.getType() == kj::Exception::Type::DISCONNECTED ||
+                e.getType() == kj::Exception::Type::UNIMPLEMENTED ||
+                desc.find("accept:") == std::string_view::npos) {
+                return kj::READY_NOW;
+            }
+            SL_LOG_WARN("[SV1] accept() failed (retrying): "
+                        << sanitize_log_field(desc, 256));
+            return m_context.provider->getTimer().afterDelay(100 * kj::MILLISECONDS).then([this, &receiver]() {
+                return acceptLoop(receiver);
+            });
+        });
 }
 
 kj::Promise<void> Sv1DownstreamGateway::handleClient(kj::Own<kj::AsyncIoStream> stream) {
+    const size_t max_conns = m_max_connections.load(std::memory_order_relaxed);
+    if (max_conns > 0) {
+        std::lock_guard<std::mutex> lock(m_sessions_mutex);
+        if (m_sessions.size() >= max_conns) {
+            static std::atomic<int64_t> last_warn_sec{-1};
+            if (should_log_rate_limited(last_warn_sec)) {
+                SL_LOG_WARN("[SV1] Connection cap reached (" << m_sessions.size()
+                            << "/" << max_conns << "), dropping incoming connection");
+            }
+            return kj::READY_NOW; // dropping the stream closes the connection
+        }
+    }
     auto session = std::make_shared<Sv1Session>();
     session->stream = stream.get();
     session->extranonce2_size = m_config.extranonce2_size;
@@ -683,7 +714,11 @@ kj::Promise<void> Sv1DownstreamGateway::handleClient(kj::Own<kj::AsyncIoStream> 
             std::lock_guard<std::mutex> lock(m_sessions_mutex);
             m_sessions.erase(sid);
             if (session->has_prefix_alloc && m_slicer) {
-                m_slicer->release(session->prefix_alloc);
+                // A client that never subscribed was never told its prefix, so the
+                // slot can be reused at once. Otherwise idle connect/disconnect
+                // cycles park every slot in quarantine and lock miners out.
+                m_slicer->release(session->prefix_alloc, std::chrono::steady_clock::now(),
+                                  session->subscribed);
                 session->has_prefix_alloc = false;
             }
         }
@@ -1275,23 +1310,12 @@ void Sv1DownstreamGateway::processClientLine(const std::shared_ptr<Sv1Session>& 
 
         // Per-tip duplicate share check so locally absorbed shares cannot be replayed
         {
-            std::string hash_key(
-                reinterpret_cast<const char*>(pow.header_hash.data()),
-                pow.header_hash.size());
-            bool duplicate = false;
             bool tip_changed = false;
             {
                 std::lock_guard<std::mutex> lock(m_job_mutex);
-                if (jd.prev_hash != m_active_prev_hash) {
-                    tip_changed = true;
-                } else {
-                    if (m_seen_share_hashes.size() >= kMaxSeenShareHashes) {
-                        m_seen_share_hashes.clear();
-                    }
-                    auto [_, inserted] = m_seen_share_hashes.insert(std::move(hash_key));
-                    duplicate = !inserted;
-                }
+                tip_changed = (jd.prev_hash != m_active_prev_hash);
             }
+            bool duplicate = !tip_changed && !m_duplicate_shares.checkAndInsert(pow.header_hash);
             if (tip_changed) {
                 reject_share(21, "Stale job");
                 return;

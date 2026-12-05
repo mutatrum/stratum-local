@@ -43,6 +43,7 @@ struct Sv1UpstreamConfig {
     uint32_t upstream_timeout_seconds{90}; // Read-silence watchdog for upstream SV1 pool (0 = disabled)
     std::string identity{"sl-sv1-upstream"};
     std::string server_agent{"sl-sv1-upstream/" STRATUM_LOCAL_VERSION};
+    size_t max_connections{0}; // Internal: 0 = default_connection_cap()
 
     Endpoint effective_upstream_endpoint() const {
         if (upstream_endpoint.type == EndpointType::UNIX_SOCKET ||
@@ -127,6 +128,7 @@ private:
     // Pending submits: req_id -> PendingSubmit
     std::mutex m_submits_mutex;
     std::unordered_map<uint64_t, PendingSubmit> m_pending_submits;
+    DuplicateShareFilter m_duplicate_shares;
 
     kj::Promise<void> onPoolConnect();
     kj::Promise<void> poolReadLoop(kj::AsyncIoStream& stream);

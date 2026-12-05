@@ -114,6 +114,7 @@ kj::Promise<void> Sv1UpstreamBridge::start() {
         .timer = &m_context.provider->getTimer(),
         .enable_mining_ticker = true,
         .init_default_slicer = true,
+        .max_connections = m_config.max_connections,
     });
 
     m_tcp_server->setAsyncShareCallback(
@@ -354,7 +355,12 @@ void Sv1UpstreamBridge::processPoolLine(std::string line) {
 
         } else if (msg.method == Sv1Method::SET_EXTRANONCE) {
             if (msg.params.size() >= 2) {
-                m_extranonce1 = from_hex(msg.params[0]);
+                auto en1 = from_hex(msg.params[0]);
+                if (en1.empty() && !msg.params[0].empty()) {
+                    SL_LOG_WARN("[UPSTREAM] Ignoring mining.set_extranonce with non-hex extranonce1");
+                    return;
+                }
+                m_extranonce1 = std::move(en1);
                 if (auto en2_sz = parse_uint32(msg.params[1], true); en2_sz && *en2_sz > 0 && *en2_sz <= 255) {
                     m_extranonce2_size = static_cast<uint8_t>(*en2_sz);
                     if (m_tcp_server) {
@@ -390,9 +396,23 @@ void Sv1UpstreamBridge::processPoolLine(std::string line) {
 
             auto ver = parse_uint32(notify.version_hex, false);            auto nbits = parse_uint32(notify.nbits_hex, false);
             auto ntime = parse_uint32(notify.ntime_hex, false);
-            if (!ver || !nbits || !ntime) {
+            auto ph_sv1 = from_hex(notify.prevhash_hex);
+            if (!ver || !nbits || !ntime || ph_sv1.size() != 32) {
                 SL_LOG_WARN("[JOB] Rejecting pool mining.notify with malformed header fields");
                 return;
+            }
+
+            std::vector<std::array<uint8_t, 32>> merkle_path;
+            merkle_path.reserve(notify.merkle_branches_hex.size());
+            for (const auto& branch_hex : notify.merkle_branches_hex) {
+                auto b_bytes = from_hex(branch_hex);
+                if (b_bytes.size() != 32) {
+                    SL_LOG_WARN("[JOB] Rejecting pool mining.notify with malformed merkle branch");
+                    return;
+                }
+                std::array<uint8_t, 32> b_arr{};
+                std::memcpy(b_arr.data(), b_bytes.data(), 32);
+                merkle_path.push_back(b_arr);
             }
 
             uint32_t downstream_job_id = 0;
@@ -438,10 +458,7 @@ void Sv1UpstreamBridge::processPoolLine(std::string line) {
             }
             job.job_id = downstream_job_id;
 
-            auto ph_sv1 = from_hex(notify.prevhash_hex);
-            if (ph_sv1.size() == 32) {
-                sv1_prevhash_to_wire(std::span<const uint8_t, 32>(ph_sv1.data(), 32), job.prev_hash);
-            }
+            sv1_prevhash_to_wire(std::span<const uint8_t, 32>(ph_sv1.data(), 32), job.prev_hash);
 
             job.version = *ver;
             job.nbits = *nbits;
@@ -451,15 +468,7 @@ void Sv1UpstreamBridge::processPoolLine(std::string line) {
                 m_tcp_server->setNetworkTarget(target_from_nbits(job.nbits));
             }
 
-            job.merkle_path.clear();
-            for (const auto& branch_hex : notify.merkle_branches_hex) {
-                auto b_bytes = from_hex(branch_hex);
-                if (b_bytes.size() == 32) {
-                    std::array<uint8_t, 32> b_arr{};
-                    std::memcpy(b_arr.data(), b_bytes.data(), 32);
-                    job.merkle_path.push_back(b_arr);
-                }
-            }
+            job.merkle_path = std::move(merkle_path);
 
             // Build canonical single-segment Cap'n Proto MiningJob frame
             job.version_rolling_mask = m_version_rolling_negotiated ? m_version_rolling_mask : 0;
@@ -565,6 +574,7 @@ kj::Promise<StratumTcpServer::ShareResult> Sv1UpstreamBridge::handleDownstreamSh
     eval_opts.allow_unallocated = false;
     eval_opts.has_upstream_target = m_has_upstream_target;
     eval_opts.upstream_target = m_upstream_target;
+    eval_opts.duplicate_filter = &m_duplicate_shares;
 
     auto eval = evaluate_intermediary_share(
         share, *downstream_job.job_data, session.get(), eval_opts);

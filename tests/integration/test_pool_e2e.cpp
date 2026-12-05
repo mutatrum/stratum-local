@@ -281,6 +281,29 @@ void test_pool_pplns_onchain_payouts_e2e() {
         auto words = readFrame(*alice_miner).wait(waitScope);
         capnp::FlatArrayMessageReader reader(words);
         assert(reader.getRoot<stratum::capnp::StratumMessage>().getShareResponse().getStatus() == stratum::capnp::ShareStatus::ACCEPTED);
+
+        // Replay the exact same locally absorbed share -> MUST be rejected as duplicate
+        // and must NOT be double-credited in the PPLNS ledger!
+        sub.setShareId(2);
+        writeFrame(*alice_miner, sub_msg).wait(waitScope);
+        auto dup_words = readFrame(*alice_miner).wait(waitScope);
+        capnp::FlatArrayMessageReader dup_reader(dup_words);
+        auto dup_resp = dup_reader.getRoot<stratum::capnp::StratumMessage>().getShareResponse();
+        assert(dup_resp.getStatus() == stratum::capnp::ShareStatus::REJECTED);
+        assert(std::string(dup_resp.getReason().cStr()) == "duplicate");
+
+        // A 16-byte downstream minerExtranonce would become 17 bytes after prepending
+        // the 1-byte upstream sessionExtranonce -> MUST be rejected locally.
+        std::vector<uint8_t> max_en = alice_en;
+        max_en.resize(stratum_local::MAX_MINER_EXTRANONCE_LEN, 0x55);
+        sub.setShareId(3);
+        sub.setMinerExtranonce(capnp::Data::Reader(max_en.data(), max_en.size()));
+        writeFrame(*alice_miner, sub_msg).wait(waitScope);
+        auto long_words = readFrame(*alice_miner).wait(waitScope);
+        capnp::FlatArrayMessageReader long_reader(long_words);
+        auto long_resp = long_reader.getRoot<stratum::capnp::StratumMessage>().getShareResponse();
+        assert(long_resp.getStatus() == stratum::capnp::ShareStatus::REJECTED);
+        assert(std::string(long_resp.getReason().cStr()) == "invalid-extranonce-prefix");
     }
     for (int i = 0; i < 3; ++i) {
         uint8_t bob_vout[64];

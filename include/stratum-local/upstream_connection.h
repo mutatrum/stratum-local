@@ -125,7 +125,9 @@ private:
     bool m_connecting{false};
     uint64_t m_generation{0};
 
+    static constexpr size_t kMaxPendingWrites = 256;
     kj::Own<kj::AsyncIoStream> m_stream;
+    size_t m_pending_writes{0};
     kj::Promise<void> m_outbound_chain{kj::READY_NOW};
 
     // TaskSet declared last so active tasks cancel before member destruction

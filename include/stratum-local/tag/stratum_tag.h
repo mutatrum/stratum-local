@@ -115,13 +115,11 @@ private:
 
     // Latest upstream template for immediate re-synthesis on file reload
     std::optional<MiningJobData> m_latest_upstream_job;
-    std::array<uint8_t, 32> m_active_tip_prev_hash{};
-    std::unordered_set<uint32_t> m_stale_tip_job_ids;
-    bool m_has_active_tip{false};
     JobBuffer m_latest_broadcast_job;
 
     // Bounded history of synthesized jobs for in-flight share correlation
     BoundedJobCache<std::shared_ptr<const CachedTagJob>> m_jobs;
+    DuplicateShareFilter m_duplicate_shares;
 
     // Downstream server
     std::unique_ptr<StratumTcpServer> m_downstream_server;

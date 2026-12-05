@@ -88,6 +88,7 @@ struct ServerConfig {
     bool accept_shares = false;
     std::vector<std::string> allowed_origins;
     std::string stats_file; // Optional JSON stats snapshot path
+    size_t max_connections{0}; // Internal: 0 = default_connection_cap()
 };
 
 // ==============================================================================
@@ -124,6 +125,7 @@ struct RouterConfig {
     std::string stats_file;
     std::string config_file_path;
     LogLevel log_level{LogLevel::INFO};
+    size_t max_connections{0}; // Internal: 0 = default_connection_cap()
 };
 
 struct PoolConfig {
@@ -148,6 +150,7 @@ struct PoolConfig {
     std::string stats_file;
     std::string config_file_path;
     LogLevel log_level{LogLevel::INFO};
+    size_t max_connections{0}; // Internal: 0 = default_connection_cap()
 };
 
 
@@ -174,6 +177,7 @@ struct TagConfig {
     std::string stats_file;
     std::string config_file_path;
     LogLevel log_level{LogLevel::INFO};
+    size_t max_connections{0}; // Internal: 0 = default_connection_cap()
 };
 
 struct ObserverConfig {
@@ -191,6 +195,7 @@ struct ObserverConfig {
     bool allow_non_standard_payouts{false};
     std::string config_file_path;
     LogLevel log_level = LogLevel::INFO;
+    size_t max_connections{0}; // Internal: 0 = default_connection_cap()
 };
 
 // ==============================================================================

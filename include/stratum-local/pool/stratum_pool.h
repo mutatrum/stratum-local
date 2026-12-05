@@ -78,11 +78,9 @@ private:
     // Bounded history of synthesized PPLNS templates for in-flight share lookup
     BoundedJobCache<std::shared_ptr<const CachedPoolJob>> m_jobs;
     std::mutex m_template_mutex;
-    std::array<uint8_t, 32> m_active_tip_prev_hash{};
-    std::unordered_set<uint32_t> m_stale_tip_job_ids;
-    bool m_has_active_tip{false};
     JobBuffer m_latest_broadcast_job;
     std::atomic<uint64_t> m_rejected_upstream_jobs{0};
+    DuplicateShareFilter m_duplicate_shares;
 
     // Downstream miner server
     std::unique_ptr<StratumTcpServer> m_downstream_server;

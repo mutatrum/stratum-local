@@ -209,8 +209,8 @@ void test_register_response_defensive_bounds() {
         auto root = msg.initRoot<stratum::capnp::StratumMessage>();
         auto resp = root.initRegisterResponse();
         resp.setStatus(stratum::capnp::RegisterStatus::ACCEPTED);
-        const char* bad_session_en = "sl-server/0.1.0\0";
-        resp.setSessionExtranonce(::capnp::Data::Reader(reinterpret_cast<const uint8_t*>(bad_session_en), 21));
+        const char bad_session_en[21] = "sl-server/0.1.0\0\0\0\0\0";
+        resp.setSessionExtranonce(::capnp::Data::Reader(reinterpret_cast<const uint8_t*>(bad_session_en), sizeof(bad_session_en)));
 
         auto words = capnp::messageToFlatArray(msg);
         ::capnp::FlatArrayMessageReader reader(words);

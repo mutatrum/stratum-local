@@ -162,7 +162,7 @@ private:
     std::map<uint32_t, MiningJobData> m_active_jobs;
     std::unordered_set<uint32_t> m_stale_tip_job_ids;
     std::array<uint8_t, 32> m_active_tip_prev_hash{};
-    std::unordered_set<std::string> m_seen_share_hashes;
+    DuplicateShareFilter m_duplicate_shares;
 
     std::atomic<uint64_t> m_total_shares_accepted{0};
     std::atomic<uint64_t> m_total_shares_rejected{0};

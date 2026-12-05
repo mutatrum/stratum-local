@@ -739,6 +739,57 @@ void test_websocket_shared_policy_invariants() {
     std::cout << "  [PASS] WebSocket shared policy invariants (max_hashrate cap, network target clamp, retarget SetTarget) verified." << std::endl;
 }
 
+void test_websocket_connection_cap() {
+    std::cout << "[RUN] test_websocket_connection_cap..." << std::endl;
+
+    auto io_context = kj::setupAsyncIo();
+    auto& waitScope = io_context.waitScope;
+    stratum_local::StratumWsServer server(3332);
+    server.setMaxConnections(1);
+
+    auto pipe1 = kj::newWebSocketPipe();
+    auto p1 = server.acceptSession(kj::mv(pipe1.ends[0])).eagerlyEvaluate(nullptr);
+    assert(server.activeClientCount() == 1);
+
+    auto pipe2 = kj::newWebSocketPipe();
+    auto p2 = server.acceptSession(kj::mv(pipe2.ends[0])).eagerlyEvaluate(nullptr);
+    assert(server.activeClientCount() == 1);
+
+    auto msg = pipe2.ends[1]->receive(65536).wait(waitScope);
+    assert(msg.is<kj::WebSocket::Close>());
+    assert(msg.get<kj::WebSocket::Close>().code == 1013);
+    p2.wait(waitScope);
+
+    pipe1.ends[1]->close(1000, "Done").wait(waitScope);
+    p1.wait(waitScope);
+    assert(server.activeClientCount() == 0);
+    std::cout << "  [PASS] WebSocket connection cap rejects excess connections with 1013 Server full." << std::endl;
+}
+
+void test_websocket_stalled_client_eviction() {
+    std::cout << "[RUN] test_websocket_stalled_client_eviction..." << std::endl;
+
+    auto io_context = kj::setupAsyncIo();
+    auto& waitScope = io_context.waitScope;
+    stratum_local::StratumWsServer server(3332);
+
+    auto pipe = kj::newWebSocketPipe();
+    auto p = server.acceptSession(kj::mv(pipe.ends[0])).eagerlyEvaluate(nullptr);
+    assert(server.activeClientCount() == 1);
+
+    // Never read from pipe.ends[1]: pushing past kMaxWsOutboundQueueDepth (64)
+    // must abort the stalled WebSocket and free its session slot.
+    auto dummy_job = std::make_shared<const std::vector<uint8_t>>(16, 0x42);
+    for (int i = 0; i < 66; ++i) {
+        server.queueBroadcast(dummy_job);
+        server.processPendingBroadcasts();
+    }
+
+    p.wait(waitScope);
+    assert(server.activeClientCount() == 0);
+    std::cout << "  [PASS] Stalled WebSocket client aborted on outbound queue overflow and slot freed." << std::endl;
+}
+
 int main() {
     std::cout << "========================================" << std::endl;
     std::cout << " Stratum-Local Phase 3 Unit Tests       " << std::endl;
@@ -751,6 +802,8 @@ int main() {
     test_websocket_json_broadcast();
     test_websocket_binary_share_guards();
     test_websocket_shared_policy_invariants();
+    test_websocket_connection_cap();
+    test_websocket_stalled_client_eviction();
 
     std::cout << "All Stratum-Local Phase 3 tests passed successfully!" << std::endl;
     return 0;

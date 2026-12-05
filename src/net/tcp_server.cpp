@@ -18,7 +18,13 @@
 namespace stratum_local {
 
 StratumServer::StratumServer(uint16_t port)
-    : m_port(port), m_vardiff(std::make_shared<VardiffEngine>()) {}
+    : m_port(port), m_vardiff(std::make_shared<VardiffEngine>()) {
+    m_max_connections.store(default_connection_cap(), std::memory_order_relaxed);
+}
+
+void StratumServer::setMaxConnections(size_t max_connections) {
+    m_max_connections.store(max_connections, std::memory_order_relaxed);
+}
 
 StratumServer::~StratumServer() = default;
 
@@ -207,6 +213,19 @@ void StratumServer::enqueueSessionMessage(std::shared_ptr<ClientSession> session
 }
 
 kj::Promise<void> StratumServer::acceptSession(kj::Own<kj::AsyncIoStream> stream) {
+    const size_t max_conns = m_max_connections.load(std::memory_order_relaxed);
+    if (max_conns > 0) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_sessions.size() >= max_conns) {
+            static std::atomic<int64_t> last_warn_sec{-1};
+            if (should_log_rate_limited(last_warn_sec)) {
+                SL_LOG_WARN("[NET] Connection cap reached (" << m_sessions.size()
+                            << "/" << max_conns << "), dropping incoming connection");
+            }
+            return kj::READY_NOW;
+        }
+    }
+
     int one = 1;
     try {
         stream->setsockopt(IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
@@ -387,7 +406,11 @@ kj::Promise<void> StratumServer::handleConnection(kj::Own<kj::AsyncIoStream> str
                 SL_LOG_INFO("[CLIENT DISCONNECT] conn=" << session_id << " released slot=" << session->prefix_alloc->slot_id
                             << " (" << err_desc << ")");
             }
-            m_slicer->release(*session->prefix_alloc);
+            const auto now = std::chrono::steady_clock::now();
+            const bool should_quarantine = (session->vardiff_state.total_shares_accepted > 0) ||
+                (session->registered_at != std::chrono::steady_clock::time_point{} &&
+                 (now - session->registered_at) >= std::chrono::seconds(2));
+            m_slicer->release(*session->prefix_alloc, now, should_quarantine);
             session->prefix_alloc.reset();
         } else if (err_desc.empty()) {
             SL_LOG_INFO("[CLIENT DISCONNECT] conn=" << session_id);
@@ -1044,6 +1067,9 @@ void init_stratum_server(StratumServer& server, const ServerInitOptions& opts) {
     }
     if (!opts.stats_file.empty()) {
         server.setStatsFile(opts.stats_file);
+    }
+    if (opts.max_connections > 0) {
+        server.setMaxConnections(opts.max_connections);
     }
     if (opts.slicer) {
         server.setPrefixSlicer(opts.slicer);

@@ -144,15 +144,35 @@ kj::Promise<UpstreamSessionInfo> performUpstreamRegistration(
 }
 
 kj::Promise<void> runServerAcceptLoop(kj::ConnectionReceiver& receiver, StratumServer& server, kj::TaskSet* tasks) {
-    return receiver.accept().then([&receiver, &server, tasks](kj::Own<kj::AsyncIoStream> client_stream) mutable {
-        auto promise = server.acceptSession(kj::mv(client_stream));
-        if (tasks != nullptr) {
-            tasks->add(kj::mv(promise));
-        } else {
-            promise.detach([](kj::Exception&&) {});
-        }
-        return runServerAcceptLoop(receiver, server, tasks);
-    });
+    // accept() can throw synchronously (EMFILE); evalNow routes that to the error handler too.
+    return kj::evalNow([&receiver]() { return receiver.accept(); }).then(
+        [&receiver, &server, tasks](kj::Own<kj::AsyncIoStream> client_stream) mutable {
+            auto promise = server.acceptSession(kj::mv(client_stream));
+            if (tasks != nullptr) {
+                tasks->add(kj::mv(promise));
+            } else {
+                promise.detach([](kj::Exception&&) {});
+            }
+            return runServerAcceptLoop(receiver, server, tasks);
+        },
+        [&receiver, &server, tasks](kj::Exception&& e) mutable -> kj::Promise<void> {
+            std::string_view desc(e.getDescription().cStr());
+            if (e.getType() == kj::Exception::Type::DISCONNECTED ||
+                e.getType() == kj::Exception::Type::UNIMPLEMENTED ||
+                desc.find("accept:") == std::string_view::npos) {
+                return kj::READY_NOW;
+            }
+            if (auto* timer = server.getTimer(); timer != nullptr) {
+                SL_LOG_WARN("[NET] accept() failed (retrying): "
+                            << sanitize_log_field(desc, 256));
+                return timer->afterDelay(100 * kj::MILLISECONDS).then([&receiver, &server, tasks]() mutable {
+                    return runServerAcceptLoop(receiver, server, tasks);
+                });
+            }
+            SL_LOG_WARN("[NET] accept() failed with no timer configured for backoff; stopping accept loop: "
+                        << sanitize_log_field(desc, 256));
+            return kj::READY_NOW;
+        });
 }
 
 } // namespace stratum_local

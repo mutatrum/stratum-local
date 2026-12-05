@@ -59,6 +59,7 @@ void UpstreamConnection::disconnect() {
     bool was_connected = m_connected.exchange(false);
     m_connecting = false;
     ++m_generation;
+    m_pending_writes = 0;
     m_outbound_chain = kj::READY_NOW;
     m_stream = nullptr;
 
@@ -127,6 +128,7 @@ kj::Promise<void> UpstreamConnection::connectOnce() {
                 return kj::READY_NOW;
             }
             ++m_generation;
+            m_pending_writes = 0;
             m_outbound_chain = kj::READY_NOW;
             m_stream = kj::mv(stream);
 
@@ -197,7 +199,16 @@ bool UpstreamConnection::enqueueBytes(
     if (!data || data->empty()) {
         return true;
     }
+    if (m_pending_writes >= kMaxPendingWrites) {
+        SL_LOG_WARN("[UPSTREAM] " << resolveDisplayName()
+                    << " outbound write queue full (" << m_pending_writes << " frames); dropping write");
+        if (on_write_error) {
+            on_write_error();
+        }
+        return false;
+    }
 
+    ++m_pending_writes;
     uint64_t expected_gen = m_generation;
     auto step = m_outbound_chain
         .then([this, expected_gen, data = std::move(data)]() mutable -> kj::Promise<void> {
@@ -208,7 +219,14 @@ bool UpstreamConnection::enqueueBytes(
             size_t sz = data->size();
             return m_stream->write(ptr, sz).attach(std::move(data));
         })
-        .catch_([on_err = std::move(on_write_error)](kj::Exception&&) mutable {
+        .then([this, expected_gen]() {
+            if (m_generation == expected_gen && m_pending_writes > 0) {
+                --m_pending_writes;
+            }
+        }, [this, expected_gen, on_err = std::move(on_write_error)](kj::Exception&&) mutable {
+            if (m_generation == expected_gen && m_pending_writes > 0) {
+                --m_pending_writes;
+            }
             if (on_err) {
                 on_err();
             }

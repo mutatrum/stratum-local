@@ -14,6 +14,10 @@ StratumObserver::StratumObserver(kj::AsyncIoContext& context, ObserverConfig con
       m_ws_server(m_config.listen_endpoint.port, m_config.accept_shares, m_config.allowed_origins),
       m_tasks(m_task_error_handler) {
 
+    if (m_config.max_connections > 0) {
+        m_ws_server.setMaxConnections(m_config.max_connections);
+    }
+
     m_ws_server.setStatsProvider([this]() -> ServerTelemetryStats {
         ServerTelemetryStats stats;
         stats.active_ws_clients = m_ws_server.activeClientCount();

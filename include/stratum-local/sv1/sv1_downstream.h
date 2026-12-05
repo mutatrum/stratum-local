@@ -51,6 +51,7 @@ struct Sv1DownstreamConfig {
     std::string graffiti;
     std::string config_file_path;
     LogLevel log_level{LogLevel::INFO};
+    size_t max_connections{0}; // Internal: 0 = default_connection_cap()
 
     Endpoint effective_upstream_endpoint() const {
         if (upstream_endpoint.type == EndpointType::UNIX_SOCKET ||
@@ -79,6 +80,8 @@ public:
 
     kj::Promise<void> start();
     void stop();
+    void setMaxConnections(size_t max_connections) { m_max_connections.store(max_connections, std::memory_order_relaxed); }
+    size_t getMaxConnections() const { return m_max_connections.load(std::memory_order_relaxed); }
 
 private:
     struct Sv1Session {
@@ -150,7 +153,8 @@ private:
     std::deque<CachedGatewayJob> m_recent_jobs;
     std::array<uint8_t, 32> m_network_target{target_from_difficulty(1.0)};
     std::array<uint8_t, 32> m_active_prev_hash{};
-    std::unordered_set<std::string> m_seen_share_hashes;
+    DuplicateShareFilter m_duplicate_shares;
+    std::atomic<size_t> m_max_connections{default_connection_cap()};
     std::array<uint8_t, 32> m_upstream_target{target_from_difficulty(1.0)};
     uint8_t m_upstream_target_id{0};
     bool m_has_upstream_target{false};

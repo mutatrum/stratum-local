@@ -55,7 +55,8 @@ public:
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
     void release(
         const SubAllocation& alloc,
-        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now(),
+        bool quarantine = true);
 
     std::vector<uint8_t> base_session_extranonce() const;
     std::vector<uint8_t> base_extranonce1() const { return base_session_extranonce(); }

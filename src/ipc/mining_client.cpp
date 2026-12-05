@@ -601,59 +601,95 @@ MiningJobData MiningClient::extractJobData(ipc::capnp::messages::BlockTemplate::
         root_ctx.raw_template_block.assign(block_data.begin(), block_data.end());
 
         // Parse total_tx_count and vtx1_offset
-        if (root_ctx.raw_template_block.size() >= 80) {
+        const size_t raw_size = root_ctx.raw_template_block.size();
+        root_ctx.vtx1_offset = raw_size;
+        if (raw_size >= 80) {
             uint64_t tx_count = 0;
             size_t consumed = 0;
-            if (read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + 80, root_ctx.raw_template_block.size() - 80), tx_count, consumed)) {
+            if (read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + 80, raw_size - 80), tx_count, consumed)) {
                 root_ctx.total_tx_count = tx_count;
                 size_t offset = 80 + consumed;
-                if (offset + 4 <= root_ctx.raw_template_block.size()) {
+                bool parse_ok = (offset + 4 <= raw_size);
+                if (parse_ok) {
                     offset += 4; // version
                     bool has_witness = false;
-                    if (offset < root_ctx.raw_template_block.size() && root_ctx.raw_template_block[offset] == 0x00) {
+                    if (offset + 2 <= raw_size && root_ctx.raw_template_block[offset] == 0x00) {
                         has_witness = true;
                         offset += 2; // marker + flag
                     }
                     uint64_t vin_count = 0;
                     size_t cs_len = 0;
-                    if (read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, root_ctx.raw_template_block.size() - offset), vin_count, cs_len)) {
+                    if (offset > raw_size ||
+                        !read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), vin_count, cs_len)) {
+                        parse_ok = false;
+                    } else {
                         offset += cs_len;
-                        for (uint64_t i = 0; i < vin_count && offset < root_ctx.raw_template_block.size(); ++i) {
+                        for (uint64_t i = 0; i < vin_count && parse_ok; ++i) {
+                            if (offset + 36 > raw_size) {
+                                parse_ok = false;
+                                break;
+                            }
                             offset += 36; // outpoint
                             uint64_t ss_len = 0;
-                            if (read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, root_ctx.raw_template_block.size() - offset), ss_len, cs_len)) {
-                                offset += cs_len + ss_len;
-                                offset += 4; // sequence
+                            if (!read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), ss_len, cs_len) ||
+                                ss_len > raw_size - offset - cs_len ||
+                                cs_len + ss_len + 4 > raw_size - offset) {
+                                parse_ok = false;
+                                break;
                             }
+                            offset += cs_len + ss_len + 4; // scriptSig + sequence
                         }
                     }
                     uint64_t vout_count = 0;
-                    if (read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, root_ctx.raw_template_block.size() - offset), vout_count, cs_len)) {
+                    if (!parse_ok ||
+                        offset > raw_size ||
+                        !read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), vout_count, cs_len)) {
+                        parse_ok = false;
+                    } else {
                         offset += cs_len;
-                        for (uint64_t i = 0; i < vout_count && offset < root_ctx.raw_template_block.size(); ++i) {
+                        for (uint64_t i = 0; i < vout_count && parse_ok; ++i) {
+                            if (offset + 8 > raw_size) {
+                                parse_ok = false;
+                                break;
+                            }
                             offset += 8; // value
                             uint64_t spk_len = 0;
-                            if (read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, root_ctx.raw_template_block.size() - offset), spk_len, cs_len)) {
-                                offset += cs_len + spk_len;
+                            if (!read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), spk_len, cs_len) ||
+                                spk_len > raw_size - offset - cs_len) {
+                                parse_ok = false;
+                                break;
                             }
+                            offset += cs_len + spk_len;
                         }
                     }
-                    if (has_witness) {
-                        for (uint64_t i = 0; i < vin_count && offset < root_ctx.raw_template_block.size(); ++i) {
+                    if (parse_ok && has_witness) {
+                        for (uint64_t i = 0; i < vin_count && parse_ok; ++i) {
                             uint64_t stack_count = 0;
-                            if (read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, root_ctx.raw_template_block.size() - offset), stack_count, cs_len)) {
-                                offset += cs_len;
-                                for (uint64_t j = 0; j < stack_count && offset < root_ctx.raw_template_block.size(); ++j) {
-                                    uint64_t item_len = 0;
-                                    if (read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, root_ctx.raw_template_block.size() - offset), item_len, cs_len)) {
-                                        offset += cs_len + item_len;
-                                    }
+                            if (offset > raw_size ||
+                                !read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), stack_count, cs_len)) {
+                                parse_ok = false;
+                                break;
+                            }
+                            offset += cs_len;
+                            for (uint64_t j = 0; j < stack_count && parse_ok; ++j) {
+                                uint64_t item_len = 0;
+                                if (offset > raw_size ||
+                                    !read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), item_len, cs_len) ||
+                                    item_len > raw_size - offset - cs_len) {
+                                    parse_ok = false;
+                                    break;
                                 }
+                                offset += cs_len + item_len;
                             }
                         }
                     }
-                    offset += 4; // locktime
-                    root_ctx.vtx1_offset = offset;
+                    if (parse_ok && offset + 4 <= raw_size) {
+                        offset += 4; // locktime
+                        root_ctx.vtx1_offset = offset;
+                    } else {
+                        SL_LOG_ERROR("[IPC] Failed to parse raw template block coinbase bounds (size="
+                                     << raw_size << ", tx_count=" << tx_count << ")");
+                    }
                 }
             }
         }
@@ -663,7 +699,8 @@ MiningJobData MiningClient::extractJobData(ipc::capnp::messages::BlockTemplate::
     }
 
     // 5. Populate wire transaction count from parsed block template
-    job.tx_count = static_cast<uint16_t>(root_ctx.total_tx_count > 0 ? root_ctx.total_tx_count : 1);
+    job.tx_count = static_cast<uint16_t>(
+        std::min<uint64_t>(root_ctx.total_tx_count > 0 ? root_ctx.total_tx_count : 1, UINT16_MAX));
 
     return job;
 }

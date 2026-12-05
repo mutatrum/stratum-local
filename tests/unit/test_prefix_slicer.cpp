@@ -313,6 +313,27 @@ static void test_update_budget_preserves_active_and_quarantined_slots() {
     assert(s3->extranonce2_len == 7); // 8 - 1 byte prefix >= min_roll(4)
 }
 
+static void test_immediate_release_bypasses_quarantine() {
+    PrefixSlicer slicer({}, 8, 4, 0, std::chrono::seconds(60));
+    auto t0 = std::chrono::steady_clock::now();
+
+    auto s0 = slicer.allocate(std::nullopt, t0);
+    auto s1 = slicer.allocate(std::nullopt, t0);
+    assert(s0 && s0->slot_id == 0);
+    assert(s1 && s1->slot_id == 1);
+    assert(slicer.active_count() == 2);
+
+    // Releasing s0 with quarantine=false frees the slot immediately.
+    slicer.release(*s0, t0 + std::chrono::seconds(1), /*quarantine=*/false);
+    assert(slicer.active_count() == 1);
+    assert(slicer.quarantined_count() == 0);
+
+    auto s_reused = slicer.allocate(std::nullopt, t0 + std::chrono::seconds(1));
+    assert(s_reused && s_reused->slot_id == 0);
+    assert(slicer.active_count() == 2);
+    assert(slicer.quarantined_count() == 0);
+}
+
 int main() {
     std::cout << "[TEST] Running PrefixSlicer byte-level unit tests..." << std::endl;
     test_high_bit_slot_encode_decode();
@@ -325,6 +346,7 @@ int main() {
     test_bitmap_multi_word_allocation_and_recycling();
     test_prefix_quarantine_lifecycle();
     test_update_budget_preserves_active_and_quarantined_slots();
+    test_immediate_release_bypasses_quarantine();
     std::cout << "[PASS] All PrefixSlicer unit tests passed successfully!" << std::endl;
     return 0;
 }
