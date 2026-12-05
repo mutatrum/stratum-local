@@ -32,18 +32,18 @@ fn hex_decode(hex: &str) -> Vec<u8> {
 // --- Canonical Wire Test Vectors (test-vectors.md TV1..TV7) ---
 
 const TV1_REGISTER_REQUEST: &str = "\
-0000005000000000090000000000000001000100000000000000000000000000\
+00000000090000000000000001000100000000000000000000000000\
 010002000088526a740000000500000032000000050000006a00000061786530\
 3100000042697461786520556c74726100000000";
 
 const TV2_REGISTER_RESPONSE: &str = "\
-00000060000000000b0000000000000001000100010000000000000000000000\
+000000000b0000000000000001000100010000000000000000000000\
 0100040000000000f9beb4d90d0000003a0000000d000000320000000d000000\
 220000000000000000000000706f6f6c30310000726561647900000001020304\
 00000000";
 
 const TV3_MINING_JOB: &str = "\
-0000012800000000240000000000000001000100020000000000000000000000\
+00000000240000000000000001000100020000000000000000000000\
 0800060065000000e0ffff1f02000000ffffffff000000000100040000000020\
 00f15365978a051740d10c00a04f9b1500000000a04f9b1500000000401f0000\
 20000000150000003a000000000000000000000000000000000000000d000000\
@@ -55,25 +55,25 @@ bbbbbbbbbbbbbbbbbbbbbbbbab948491071265ad552351d0ad625745668da54b\
 017201000000000000000000";
 
 const TV4_SUBMIT_SHARE_SERVER_MANAGED: &str = "\
-00000058000000000a0000000000000001000100030000000000000000000000\
-030003005300000065000000785634120af1536500200020e801000009000000\
+000000000a0000000000000001000100030000000000000000000000\
+030003005301000065000000785634120af1536500200020e801000009000000\
 42000000000000000000000000000000000000000102030400000201";
 
 const TV5_SUBMIT_SHARE_MINER_MANAGED: &str = "\
-0000008800000000100000000000000001000100030000000000000000000000\
-030003005400010065000000795634120af15365002000208402000009000000\
+00000000100000000000000001000100030000000000000000000000\
+030003005401010065000000795634120af15365002000208402000009000000\
 42000000090000002a0000000900000012010000010203040000020161786530\
 31000000a04f9b15000000001976a91411111111111111111111111111111111\
 1111111188ac000000000000";
 
 const TV6_SHARE_RESPONSE: &str = "\
-0000003000000000050000000000000001000100040000000000000000000000\
+00000000050000000000000001000100040000000000000000000000\
 0100010054000000650000000000000000000000";
 
 const TV7_SET_TARGET: &str = "\
-0000004800000000080000000000000001000100050000000000000000000000\
-0000010001000000020100000000000000000000000000000000000000000000\
-000000000000000000000100";
+0000000009000000000000000100010005000000000000000000000001000100\
+0100000000000000010000000201000000000000000000000000000000000000\
+00000000000000000000000000000100";
 
 const VECTOR_8_1_LEGACY_COINBASE: &str = "\
 0200000001000000000000000000000000000000000000000000000000000000\
@@ -175,6 +175,7 @@ fn tv4_submit_share_server_managed_roundtrip() {
     let expected = hex_decode(TV4_SUBMIT_SHARE_SERVER_MANAGED);
     let share = SubmitShare {
         share_id: 83,
+        target_id: 1,
         job_id: 101,
         nonce: 0x1234_5678,
         ntime: 1_700_000_010,
@@ -200,6 +201,7 @@ fn tv5_submit_share_miner_managed_roundtrip() {
     );
     let share = SubmitShare {
         share_id: 84,
+        target_id: 1,
         job_id: 101,
         nonce: 0x1234_5679,
         ntime: 1_700_000_010,
@@ -245,6 +247,7 @@ fn tv7_set_target_roundtrip() {
     let mut expected = [0u8; 32];
     expected[30] = 0x01;
     assert_eq!(t.target, &expected);
+    assert_eq!(t.target_id, 1);
 
     let mut buf = [0u8; 128];
     let len = encode_frame(&msg, &mut buf).expect("TV7 must re-encode");
@@ -254,31 +257,37 @@ fn tv7_set_target_roundtrip() {
 #[test]
 fn wire_decode_error_cases() {
     // Unknown future discriminant (Section 1.2 forward compatibility).
-    let mut unknown_payload = hex_decode(TV6_SHARE_RESPONSE)[4..].to_vec();
+    let mut unknown_payload = hex_decode(TV6_SHARE_RESPONSE);
     unknown_payload[16] = 9; // discriminant = 9
     assert_eq!(
         decode_payload(&unknown_payload),
         Ok(StratumMessage::Unknown(9))
     );
 
-    // Frame length validation.
+    // Self-framing Cap'n Proto Word 0 header validation.
+    let hdr = |segs_m1: u32, seg0_words: u32| -> [u8; 8] {
+        let mut h = [0u8; 8];
+        h[0..4].copy_from_slice(&segs_m1.to_le_bytes());
+        h[4..8].copy_from_slice(&seg0_words.to_le_bytes());
+        h
+    };
     assert_eq!(
-        parse_frame_len(&0u32.to_be_bytes(), MAX_FRAME_SIZE),
+        parse_frame_len(&hdr(0, 0), MAX_FRAME_SIZE),
         Err(DecodeError::InvalidFrameLength)
     );
     assert_eq!(
-        parse_frame_len(&16u32.to_be_bytes(), MAX_FRAME_SIZE),
+        parse_frame_len(&hdr(0, 1), MAX_FRAME_SIZE),
         Err(DecodeError::InvalidFrameLength)
     );
     assert_eq!(
-        parse_frame_len(&25u32.to_be_bytes(), MAX_FRAME_SIZE),
-        Err(DecodeError::InvalidFrameLength)
+        parse_frame_len(&hdr(1, 5), MAX_FRAME_SIZE),
+        Err(DecodeError::InvalidStreamHeader)
     );
     assert_eq!(
-        parse_frame_len(&1024u32.to_be_bytes(), 512),
+        parse_frame_len(&hdr(0, 127), 512),
         Err(DecodeError::InvalidFrameLength)
     );
-    assert_eq!(parse_frame_len(&48u32.to_be_bytes(), 512), Ok(48));
+    assert_eq!(parse_frame_len(&hdr(0, 5), 512), Ok(48));
 
     // Truncated frame.
     let tv6 = hex_decode(TV6_SHARE_RESPONSE);
@@ -288,7 +297,7 @@ fn wire_decode_error_cases() {
     );
 
     // Multi-segment stream header rejected.
-    let mut multi_seg = tv6[4..].to_vec();
+    let mut multi_seg = tv6.clone();
     multi_seg[0] = 1; // seg_count_minus_one = 1 (2 segments)
     assert_eq!(
         decode_payload(&multi_seg),
@@ -296,13 +305,13 @@ fn wire_decode_error_cases() {
     );
 
     // Out-of-bounds pointer rejected.
-    let mut bad_ptr = hex_decode(TV7_SET_TARGET)[4..].to_vec();
-    // Corrupt target list pointer offset to point past end of payload.
-    bad_ptr[32] = 0xF1;
+    let mut bad_ptr = hex_decode(TV7_SET_TARGET);
+    // Corrupt target list pointer (Word 5 = bytes 40..47) offset to point past end of payload.
+    bad_ptr[40] = 0xF1;
     assert_eq!(decode_payload(&bad_ptr), Err(DecodeError::InvalidPointer));
 
     // Invalid enum rejected.
-    let mut bad_enum = tv6[4..].to_vec();
+    let mut bad_enum = tv6;
     bad_enum[34] = 99; // ShareStatus = 99
     assert_eq!(decode_payload(&bad_enum), Err(DecodeError::InvalidEnum));
 }
@@ -319,6 +328,7 @@ fn wire_encode_error_and_edge_cases() {
     let target_arr = [0u8; 32];
     let st = StratumMessage::SetTarget(SetTarget {
         target: &target_arr,
+        target_id: 1,
     });
     let mut tiny = [0u8; 16];
     assert_eq!(encode_frame(&st, &mut tiny), Err(EncodeError::BufferTooSmall));
@@ -339,6 +349,7 @@ fn wire_encode_error_and_edge_cases() {
 
     let bad_share = StratumMessage::SubmitShare(SubmitShare {
         share_id: 1,
+        target_id: 1,
         job_id: 1,
         nonce: 0,
         ntime: 0,
@@ -880,9 +891,9 @@ mod frame_buffer_tests {
         ));
         fb.consume();
 
-        // Invalid length prefix returns FrameError::InvalidLength.
+        // Invalid stream header (multi-segment) returns FrameError::InvalidLength.
         {
-            let bad_len = [0x00, 0x00, 0x00, 0x19]; // 25 bytes (not multiple of 8)
+            let bad_len = [0x01, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00];
             let mut bad_reader = TrickleReader {
                 data: &bad_len,
                 pos: 0,
