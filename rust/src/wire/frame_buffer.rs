@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Stratum Local Authors
 // SPDX-License-Identifier: BSD-2-Clause OR CC0-1.0
 
-//! Cancellation-safe 4-byte big-endian length-prefixed frame buffer.
+//! Cancellation-safe self-framing Cap'n Proto frame buffer.
 
 use core::fmt;
 
@@ -15,8 +15,8 @@ use crate::wire::messages::parse_frame_len;
 pub enum FrameError {
     /// Underlying transport read failed or reached EOF mid-frame.
     Transport,
-    /// Frame length prefix was zero, unaligned to 8 bytes, or exceeded
-    /// the local receive cap `N` (fail-closed per Section 1.1).
+    /// Cap'n Proto stream header was multi-segment, below minimum size, or
+    /// exceeded the local receive cap `N` (fail-closed per Section 1.1).
     InvalidLength,
 }
 
@@ -24,7 +24,7 @@ impl fmt::Display for FrameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport => f.write_str("transport read error or unexpected EOF"),
-            Self::InvalidLength => f.write_str("invalid frame length prefix"),
+            Self::InvalidLength => f.write_str("invalid Cap'n Proto stream header"),
         }
     }
 }
@@ -38,13 +38,13 @@ enum ReadPhase {
     Ready { len: usize },
 }
 
-/// Static receive buffer for length-prefixed Stratum Local frames.
+/// Static receive buffer for self-framing single-segment Cap'n Proto Stratum
+/// Local frames.
 ///
 /// Cancellation-safe: dropping a `read_frame` future preserves the
 /// partial header or payload bytes already read so the next call
 /// resumes at the exact byte offset.
 pub struct FrameBuffer<const N: usize> {
-    header: [u8; 4],
     payload: [u8; N],
     phase: ReadPhase,
 }
@@ -54,7 +54,6 @@ impl<const N: usize> FrameBuffer<N> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            header: [0u8; 4],
             payload: [0u8; N],
             phase: ReadPhase::Header { filled: 0 },
         }
@@ -66,7 +65,8 @@ impl<const N: usize> FrameBuffer<N> {
         matches!(self.phase, ReadPhase::Ready { .. })
     }
 
-    /// Borrow the complete staged frame payload, or `None` if not ready.
+    /// Borrow the complete staged frame (starting with Word 0), or `None` if
+    /// not ready.
     #[must_use]
     pub fn frame(&self) -> Option<&[u8]> {
         match self.phase {
@@ -86,32 +86,45 @@ impl<const N: usize> FrameBuffer<N> {
     /// # Errors
     ///
     /// Returns [`FrameError::Transport`] on socket error or EOF, and
-    /// [`FrameError::InvalidLength`] if the 4-byte length prefix violates
-    /// framing bounds.
+    /// [`FrameError::InvalidLength`] if the 8-byte Cap'n Proto stream header
+    /// violates framing bounds.
     pub async fn read_frame<T: Read>(&mut self, transport: &mut T) -> Result<(), FrameError> {
+        if N < 8 {
+            return Err(FrameError::InvalidLength);
+        }
         loop {
             match self.phase {
                 ReadPhase::Ready { .. } => return Ok(()),
                 ReadPhase::Header { mut filled } => {
                     let read = transport
-                        .read(&mut self.header[filled..])
+                        .read(&mut self.payload[filled..8])
                         .await
                         .map_err(|_| FrameError::Transport)?;
                     if read == 0 {
                         return Err(FrameError::Transport);
                     }
                     filled += read;
-                    if filled < 4 {
+                    if filled < 8 {
                         self.phase = ReadPhase::Header { filled };
                         continue;
                     }
-                    let Ok(expected) = parse_frame_len(&self.header, N) else {
+                    let header: [u8; 8] = [
+                        self.payload[0],
+                        self.payload[1],
+                        self.payload[2],
+                        self.payload[3],
+                        self.payload[4],
+                        self.payload[5],
+                        self.payload[6],
+                        self.payload[7],
+                    ];
+                    let Ok(expected) = parse_frame_len(&header, N) else {
                         self.phase = ReadPhase::Header { filled: 0 };
                         return Err(FrameError::InvalidLength);
                     };
                     self.phase = ReadPhase::Payload {
                         expected,
-                        filled: 0,
+                        filled: 8,
                     };
                 }
                 ReadPhase::Payload {

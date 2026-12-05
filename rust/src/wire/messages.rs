@@ -254,6 +254,8 @@ pub struct MiningJob<'a> {
 pub struct SubmitShare<'a> {
     /// Client sequence ID for ACK correlation.
     pub share_id: u8,
+    /// Echoes `SetTarget.target_id` this share was mined against (`0` = implicit initial target).
+    pub target_id: u8,
     /// References `MiningJob.job_id` this solve was built upon.
     pub job_id: u32,
     /// Winning 32-bit nonce discovered by hardware.
@@ -294,6 +296,8 @@ pub struct ShareResponse<'a> {
 pub struct SetTarget<'a> {
     /// Exact 32-byte difficulty boundary in little-endian byte order.
     pub target: &'a [u8; 32],
+    /// Session-scoped target identifier (`0` = implicit default; emitted `SetTarget` starts at `1`).
+    pub target_id: u8,
 }
 
 /// Any `StratumMessage` decoded from or encoded into a single-segment Cap'n Proto frame.
@@ -327,20 +331,35 @@ pub const fn expected_merkle_depth(tx_count: u16) -> usize {
     depth
 }
 
-/// Parse and validate a 4-byte big-endian transport frame length prefix.
+/// Parse and validate an 8-byte single-segment Cap'n Proto stream header
+/// (`Word 0 = [num_segs_minus_1 (u32 LE), seg0_words (u32 LE)]`), returning the
+/// total frame byte length including the 8-byte header (`(1 + seg0_words) * 8`).
 ///
 /// The effective upper bound is `max_frame_size.min(MAX_FRAME_SIZE)`.
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError::InvalidFrameLength`] if the length is below the
-/// minimum 3-word Cap'n Proto payload (`24` bytes), not a multiple of 8 bytes,
-/// or exceeds the effective maximum frame size.
-pub fn parse_frame_len(header: &[u8; 4], max_frame_size: usize) -> Result<usize, DecodeError> {
-    let len = usize::try_from(u32::from_be_bytes(*header))
-        .map_err(|_| DecodeError::InvalidFrameLength)?;
+/// Returns [`DecodeError::InvalidStreamHeader`] if `num_segs_minus_1 != 0`, or
+/// [`DecodeError::InvalidFrameLength`] if the total frame length is below the
+/// minimum 3-word Cap'n Proto frame (`24` bytes) or exceeds the effective
+/// maximum frame size.
+pub fn parse_frame_len(header: &[u8; 8], max_frame_size: usize) -> Result<usize, DecodeError> {
+    let num_segs_minus_1 = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    if num_segs_minus_1 != 0 {
+        return Err(DecodeError::InvalidStreamHeader);
+    }
+    let seg0_words = usize::try_from(u32::from_le_bytes([
+        header[4], header[5], header[6], header[7],
+    ]))
+    .map_err(|_| DecodeError::InvalidFrameLength)?;
+    let total_words = seg0_words
+        .checked_add(1)
+        .ok_or(DecodeError::InvalidFrameLength)?;
+    let len = total_words
+        .checked_mul(WORD_BYTES)
+        .ok_or(DecodeError::InvalidFrameLength)?;
     let cap = max_frame_size.min(MAX_FRAME_SIZE);
-    if len < 3 * WORD_BYTES || !len.is_multiple_of(WORD_BYTES) || len > cap {
+    if len < 3 * WORD_BYTES || len > cap {
         return Err(DecodeError::InvalidFrameLength);
     }
     Ok(len)
@@ -387,25 +406,23 @@ pub fn decode_payload(payload: &[u8]) -> Result<StratumMessage<'_>, DecodeError>
     }
 }
 
-/// Decode a complete length-prefixed Direct Framed TCP `frame` (4-byte BE
-/// length prefix followed by the Cap'n Proto payload).
+/// Decode a complete self-framing single-segment Cap'n Proto `frame`.
 ///
 /// # Errors
 ///
-/// Returns [`DecodeError`] if the frame is truncated, the length prefix is
+/// Returns [`DecodeError`] if the frame is truncated, the stream header is
 /// invalid, or payload decoding fails.
 pub fn decode_frame(frame: &[u8]) -> Result<StratumMessage<'_>, DecodeError> {
-    let header: [u8; 4] = frame
-        .get(0..4)
+    let header: [u8; 8] = frame
+        .get(0..8)
         .ok_or(DecodeError::TruncatedFrame)?
         .try_into()
         .map_err(|_| DecodeError::TruncatedFrame)?;
     let expected_len = parse_frame_len(&header, MAX_FRAME_SIZE)?;
-    let payload = frame.get(4..).ok_or(DecodeError::TruncatedFrame)?;
-    if payload.len() != expected_len {
+    if frame.len() != expected_len {
         return Err(DecodeError::TruncatedFrame);
     }
-    decode_payload(payload)
+    decode_payload(frame)
 }
 
 fn decode_register_request(
@@ -564,6 +581,7 @@ fn decode_submit_share(
     let d = struct_data(payload, s).ok_or(DecodeError::InvalidPointer)?;
 
     let share_id = *d.first().ok_or(DecodeError::InvalidPointer)?;
+    let target_id = *d.get(1).ok_or(DecodeError::InvalidPointer)?;
     let miner_vout_count = read_u16_le(d, 2).ok_or(DecodeError::InvalidPointer)?;
     let job_id = read_u32_le(d, 4).ok_or(DecodeError::InvalidPointer)?;
     let nonce = read_u32_le(d, 8).ok_or(DecodeError::InvalidPointer)?;
@@ -588,6 +606,7 @@ fn decode_submit_share(
 
     Ok(SubmitShare {
         share_id,
+        target_id,
         job_id,
         nonce,
         ntime,
@@ -632,12 +651,18 @@ fn decode_set_target(
 ) -> Result<SetTarget<'_>, DecodeError> {
     let s = resolve_struct(payload, total_words, payload_ptr_word, 0, 1)
         .ok_or(DecodeError::InvalidPointer)?;
+    let target_id = if s.data_words >= 1 {
+        let d = struct_data(payload, s).ok_or(DecodeError::InvalidPointer)?;
+        *d.first().ok_or(DecodeError::InvalidPointer)?
+    } else {
+        0
+    };
     let target_slice =
         resolve_data(payload, total_words, s.ptr_word).ok_or(DecodeError::InvalidPointer)?;
     let target: &[u8; 32] = target_slice
         .try_into()
         .map_err(|_| DecodeError::InvalidField)?;
-    Ok(SetTarget { target })
+    Ok(SetTarget { target, target_id })
 }
 
 /// Write Word 0 (single-segment Cap'n Proto stream header) and return the
@@ -685,10 +710,9 @@ pub fn encode_payload(msg: &StratumMessage<'_>, buf: &mut [u8]) -> Result<usize,
     }
 }
 
-/// Encode a length-prefixed Direct Framed TCP `StratumMessage` (4-byte BE
-/// length prefix + Cap'n Proto payload) into `buf`.
+/// Encode a self-framing single-segment Cap'n Proto `StratumMessage` into `buf`.
 ///
-/// Returns the total framed byte count (`4 + payload_len`).
+/// Returns the total wire byte count.
 ///
 /// # Errors
 ///
@@ -696,11 +720,7 @@ pub fn encode_payload(msg: &StratumMessage<'_>, buf: &mut [u8]) -> Result<usize,
 /// [`MAX_FRAME_SIZE`], a field violates Appendix B.1 bounds, or `msg` is
 /// [`StratumMessage::Unknown`].
 pub fn encode_frame(msg: &StratumMessage<'_>, buf: &mut [u8]) -> Result<usize, EncodeError> {
-    let payload_buf = buf.get_mut(4..).ok_or(EncodeError::BufferTooSmall)?;
-    let payload_len = encode_payload(msg, payload_buf)?;
-    let payload_len_u32 = u32::try_from(payload_len).map_err(|_| EncodeError::FrameTooLarge)?;
-    buf[0..4].copy_from_slice(&payload_len_u32.to_be_bytes());
-    Ok(4 + payload_len)
+    encode_payload(msg, buf)
 }
 
 fn encode_register_request_payload(
@@ -829,6 +849,7 @@ fn encode_submit_share_payload(
     write_word(payload, 3, make_struct_pointer(0, 3, 3)).ok_or(EncodeError::BufferTooSmall)?;
 
     let w4 = u64::from(share.share_id)
+        | (u64::from(share.target_id) << 8)
         | (u64::from(share.miner_vout_count) << 16)
         | (u64::from(share.job_id) << 32);
     let w5 = u64::from(share.nonce) | (u64::from(share.ntime) << 32);
@@ -873,15 +894,16 @@ fn encode_set_target_payload(
     target: SetTarget<'_>,
     payload: &mut [u8],
 ) -> Result<usize, EncodeError> {
-    if payload.len() < 5 * WORD_BYTES {
+    if payload.len() < 6 * WORD_BYTES {
         return Err(EncodeError::BufferTooSmall);
     }
 
     write_word(payload, 1, make_struct_pointer(0, 1, 1)).ok_or(EncodeError::BufferTooSmall)?;
     write_word(payload, 2, u64::from(DISC_SET_TARGET)).ok_or(EncodeError::BufferTooSmall)?;
-    write_word(payload, 3, make_struct_pointer(0, 0, 1)).ok_or(EncodeError::BufferTooSmall)?;
+    write_word(payload, 3, make_struct_pointer(0, 1, 1)).ok_or(EncodeError::BufferTooSmall)?;
+    write_word(payload, 4, u64::from(target.target_id)).ok_or(EncodeError::BufferTooSmall)?;
 
     let total_words =
-        write_data_blob(payload, 4, 5, target.target).ok_or(EncodeError::BufferTooSmall)?;
+        write_data_blob(payload, 5, 6, target.target).ok_or(EncodeError::BufferTooSmall)?;
     finalize_payload(payload, total_words)
 }
