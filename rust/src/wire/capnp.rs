@@ -134,18 +134,20 @@ pub(crate) fn struct_data(payload: &[u8], s: StructRef) -> Option<&[u8]> {
     payload.get(start..start.checked_add(len)?)
 }
 
-/// Resolve a 1-byte list (`Data`) pointer at `ptr_word_idx`.
+/// Resolve a 1-byte list (`Data`) pointer at `ptr_word_idx`, returning the
+/// borrowed byte slice together with its target word index in Segment 0 (or `0`
+/// for null pointers).
 ///
-/// A null pointer (`0`) returns `Some(&[])` per Section 1.1.
+/// A null pointer (`0`) returns `Some((&[], 0))` per Section 1.1.
 #[must_use]
-pub(crate) fn resolve_data(
+pub(crate) fn resolve_data_with_word(
     payload: &[u8],
     total_words: usize,
     ptr_word_idx: usize,
-) -> Option<&[u8]> {
+) -> Option<(&[u8], usize)> {
     let ptr = read_word(payload, ptr_word_idx)?;
     if ptr == 0 {
-        return Some(&[]);
+        return Some((&[], 0));
     }
     if (ptr & 0b11) != PTR_KIND_LIST {
         return None;
@@ -162,7 +164,20 @@ pub(crate) fn resolve_data(
         return None;
     }
     let start = target_word.checked_mul(WORD_BYTES)?;
-    payload.get(start..start.checked_add(byte_len)?)
+    let slice = payload.get(start..start.checked_add(byte_len)?)?;
+    Some((slice, target_word))
+}
+
+/// Resolve a 1-byte list (`Data`) pointer at `ptr_word_idx`.
+///
+/// A null pointer (`0`) returns `Some(&[])` per Section 1.1.
+#[must_use]
+pub(crate) fn resolve_data(
+    payload: &[u8],
+    total_words: usize,
+    ptr_word_idx: usize,
+) -> Option<&[u8]> {
+    resolve_data_with_word(payload, total_words, ptr_word_idx).map(|(slice, _)| slice)
 }
 
 /// Resolve a Cap'n Proto `Text` pointer at `ptr_word_idx` (NUL-terminated

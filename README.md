@@ -18,7 +18,7 @@ Most home solo setups only need **`sl-server`**; the remaining companions and sp
 | Audience | Components Needed | Start Here |
 | :--- | :--- | :--- |
 | **Home / Solo Miner** | `sl-server` *(+ optional `sl-observer` dashboard, `sl-sv1-listener` for stock SV1 ASICs)* | [Topologies 1–2](docs/topologies.md#topology-1-sovereign-solo-mining-bitaxe--esp32--asic), [`[server]` Config](docs/configuration.md#31-core-server-sl-server) |
-| **Firmware / Hardware Developer** *(Bitaxe, ESP32, control boards, web UIs)* | `sl-miner-sim` (test harness), `sl-observer` (WS/REST) | [BIP Spec](spec/bip-stratum-local.md), [Embedded Profile](docs/embedded-profile.md), [Test Vectors](spec/bip-stratum-local/test-vectors.md), [Web Bindings](docs/web-bindings.md) |
+| **Firmware / Hardware Developer** *(Bitaxe, ESP32, control boards, web UIs)* | `sl-miner-sim` (test harness), `sl-observer` (WS/REST), `stratum-local` Rust crate | [BIP Spec](spec/bip-stratum-local.md), [Embedded Profile](docs/embedded-profile.md), [Rust `no_std` Crate](rust/README.md), [Test Vectors](spec/bip-stratum-local/test-vectors.md), [Web Bindings](docs/web-bindings.md) |
 | **Micro-Pool / Community Pool Operator** | `sl-server` + `sl-pool` | [Topology 6](docs/topologies.md#topology-6-accountless-on-chain-pplns-micro-pool), [`sl-pool` Design](src/pool/README.md), [`[pool]` Config](docs/configuration.md#33-pplns-micro-pool-sl-pool) |
 | **Farm / Warehouse / Hosting Operator** | `sl-server` + `sl-router`, `sl-sv1-listener`, `sl-sv1-upstream` | [Topologies 3–5 & 7–8](docs/topologies.md#part-b--scale-out--advanced-architectures), [`sl-router` Design](src/router/README.md), [Translation Reference](docs/translation-reference.md) |
 
@@ -103,6 +103,7 @@ stratum-local/
 │   └── config_parser.cpp      # Unified INI / CLI loader for companion daemons
 ├── tools/
 │   └── sl-miner-sim.cpp       # Headless hardware miner simulator
+├── rust/                      # Rust protocol crate (stratum-local)
 └── tests/
     ├── unit/                  # Unit tests (varint, Cap'n Proto wire, TCP, codecs, vardiff)
     ├── integration/           # Asynchronous end-to-end multi-socket integration tests
@@ -128,6 +129,14 @@ ctest --output-on-failure
 ```
 
 Pass `-DENABLE_TLS=ON` to `cmake` to enable native outbound TLS client support via `kj-tls` (default `OFF`, keeping the build free of OpenSSL and `kj-tls`).
+
+### Rust `no_std` Protocol Crate
+The repository also includes a zero-allocation `#![no_std]` Rust protocol library in [`rust/`](rust/README.md) (`stratum-local`, MSRV 1.87) covering single-segment Cap'n Proto wire framing, streaming legacy coinbase assembly, High-Bit prefix slicing, optional `sha2` Merkle root folding, Bitcoin address decoding, and a cancellation-safe `embedded-io-async` `FrameBuffer`:
+
+```bash
+cargo test --manifest-path rust/Cargo.toml --all-features
+cargo test --manifest-path rust/Cargo.toml --no-default-features
+```
 
 ### Bitcoin Core Requirements
 
@@ -183,6 +192,7 @@ Thread multicast removes per-miner job transfers outright. BLE broadcast scales 
 
 * **Protocol Specification:** [spec/bip-stratum-local.md](spec/bip-stratum-local.md)
 * **Minimal Embedded Profile & Buffer Sizing:** [docs/embedded-profile.md](docs/embedded-profile.md)
+* **Rust `no_std` Protocol Crate:** [rust/README.md](rust/README.md)
 * **Protocol Glossary:** [docs/glossary.md](docs/glossary.md)
 * **Protocol Translation Reference:** [docs/translation-reference.md](docs/translation-reference.md)
 * **Web & Browser Bindings:** [docs/web-bindings.md](docs/web-bindings.md)

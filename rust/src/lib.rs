@@ -35,6 +35,9 @@ pub const MAINNET_MAGIC: u32 = 0xD9B4_BEF9;
 /// Bitcoin testnet4 P2P message start (wire `1C 16 3F 28`, LE `u32`).
 pub const TESTNET4_MAGIC: u32 = 0x283F_161C;
 
+/// Bitcoin testnet5 P2P message start (BIP 95 `"FIVE"`, wire `46 49 56 45`, LE `u32`).
+pub const TESTNET5_MAGIC: u32 = 0x4556_4946;
+
 /// Bitcoin signet P2P message start (wire `0A 03 CF 40`, LE `u32`).
 pub const SIGNET_MAGIC: u32 = 0x40CF_030A;
 
@@ -48,9 +51,9 @@ pub use crate::coinbase::{MerkleResult, compute_merkle_root, double_sha256, head
 pub use crate::coinbase::{
     CoinbaseParts, MAX_COINBASE_WEIGHT_NEED, MAX_MINER_EXTRANONCE_LEN, MAX_SCRIPT_PUBKEY_LEN,
     MAX_SCRIPTSIG_LEN, MAX_TXOUT_LEN, MIN_SCRIPTSIG_LEN, WITNESS_RESERVED_WEIGHT,
-    WITNESS_SCALE_FACTOR, build_block_header, build_txout, coinbase_weight_need, compact_size_len,
-    read_compact_size, stream_legacy_coinbase, validate_template_vouts, vout_compact_size_delta,
-    write_compact_size,
+    WITNESS_SCALE_FACTOR, build_block_header, build_txout, check_target, coinbase_weight_need,
+    compact_size_len, read_compact_size, stream_legacy_coinbase, validate_template_vouts,
+    vout_compact_size_delta, write_compact_size,
 };
 pub use crate::prefix_slicer::{
     MAX_PREFIX_LEN, MAX_SLOT_ID, TIER0_LIMIT, TIER1_LIMIT, TIER2_LIMIT, decode_slot, encode_slot,
