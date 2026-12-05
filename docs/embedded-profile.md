@@ -3,6 +3,8 @@
 This document provides non-normative implementation guidance for constrained microcontrollers (such as ESP32, ARM Cortex-M, and bare-metal ASIC control boards) with limited SRAM (≤ 64 KiB) and no dynamic heap allocator implementing the **Stratum Local** protocol ([BIP Stratum Local](../spec/bip-stratum-local.md)).
 
 > **Audience:** Firmware and hardware developers implementing Stratum Local on microcontrollers or ASIC control boards. Home, pool, and farm node operators do not need this document.
+>
+> **Reference Rust Implementation:** A zero-allocation `#![no_std]` Rust crate implementing this profile (single-segment Cap'n Proto micro-reader/writer, streaming legacy coinbase assembly, High-Bit prefix slicing, and a cancellation-safe `embedded-io-async` `FrameBuffer`) is available in [`rust/`](../rust/README.md).
 
 ---
 

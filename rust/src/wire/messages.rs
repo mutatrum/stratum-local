@@ -5,11 +5,13 @@
 
 use core::fmt;
 
-use crate::coinbase::{MAX_COINBASE_WEIGHT_NEED, MAX_MINER_EXTRANONCE_LEN, MAX_SCRIPTSIG_LEN};
+use crate::coinbase::{
+    MAX_COINBASE_WEIGHT_NEED, MAX_MINER_EXTRANONCE_LEN, MAX_SCRIPTSIG_LEN, validate_template_vouts,
+};
 use crate::wire::capnp::{
     MAX_FRAME_SIZE, WORD_BYTES, make_struct_pointer, parse_single_segment_header, read_u16_le,
-    read_u32_le, read_u64_le, resolve_data, resolve_struct, resolve_text, struct_data,
-    write_data_blob, write_text_blob, write_word,
+    read_u32_le, read_u64_le, resolve_data, resolve_data_with_word, resolve_struct, resolve_text,
+    struct_data, write_data_blob, write_text_blob, write_word,
 };
 
 /// `StratumMessage` union discriminant for `registerRequest`.
@@ -118,7 +120,8 @@ pub enum DecodeError {
     /// Frame length prefix is zero, unaligned to 8 bytes, below the minimum
     /// header size, or exceeds the allowed maximum length.
     InvalidFrameLength,
-    /// Input slice length does not match the 4-byte length prefix.
+    /// Input slice length does not match the self-framing Cap'n Proto Word 0
+    /// stream header length (`(1 + seg0_words) * 8`).
     TruncatedFrame,
     /// Cap'n Proto stream header is invalid or uses multiple segments.
     InvalidStreamHeader,
@@ -366,7 +369,7 @@ pub fn parse_frame_len(header: &[u8; 8], max_frame_size: usize) -> Result<usize,
 }
 
 /// Decode a `StratumMessage` from an unpacked single-segment Cap'n Proto
-/// `payload` (excluding the 4-byte big-endian transport length prefix).
+/// stream starting at Word 0.
 ///
 /// # Errors
 ///
@@ -466,8 +469,8 @@ fn decode_register_response(
     let reject_reason =
         resolve_text(payload, total_words, s.ptr_word + 3).ok_or(DecodeError::InvalidPointer)?;
 
-    if status == RegisterStatus::Accepted
-        && (session_extranonce.is_empty() || session_extranonce.len() > MAX_SESSION_EXTRANONCE_LEN)
+    if session_extranonce.len() > MAX_SESSION_EXTRANONCE_LEN
+        || (status == RegisterStatus::Accepted && session_extranonce.is_empty())
     {
         return Err(DecodeError::InvalidField);
     }
@@ -508,18 +511,28 @@ fn decode_mining_job(
     let graffiti_budget = *d.get(60).ok_or(DecodeError::InvalidPointer)?;
     let script_sig_len = *d.get(61).ok_or(DecodeError::InvalidPointer)?;
 
-    let script_sig_head =
-        resolve_data(payload, total_words, s.ptr_word).ok_or(DecodeError::InvalidPointer)?;
-    let template_graffiti =
-        resolve_data(payload, total_words, s.ptr_word + 1).ok_or(DecodeError::InvalidPointer)?;
-    let script_sig_tail =
-        resolve_data(payload, total_words, s.ptr_word + 2).ok_or(DecodeError::InvalidPointer)?;
-    let template_vouts =
-        resolve_data(payload, total_words, s.ptr_word + 3).ok_or(DecodeError::InvalidPointer)?;
+    let (script_sig_head, head_word) = resolve_data_with_word(payload, total_words, s.ptr_word)
+        .ok_or(DecodeError::InvalidPointer)?;
+    let (template_graffiti, graffiti_word) =
+        resolve_data_with_word(payload, total_words, s.ptr_word + 1)
+            .ok_or(DecodeError::InvalidPointer)?;
+    let (script_sig_tail, tail_word) = resolve_data_with_word(payload, total_words, s.ptr_word + 2)
+        .ok_or(DecodeError::InvalidPointer)?;
+    let (template_vouts, vouts_word) = resolve_data_with_word(payload, total_words, s.ptr_word + 3)
+        .ok_or(DecodeError::InvalidPointer)?;
     let merkle_path =
         resolve_data(payload, total_words, s.ptr_word + 4).ok_or(DecodeError::InvalidPointer)?;
     let prev_hash_slice =
         resolve_data(payload, total_words, s.ptr_word + 5).ok_or(DecodeError::InvalidPointer)?;
+
+    // Section 1.1 Segment 0 streaming order: non-empty scriptSig slices MUST
+    // precede templateVouts so constrained clients can stream templateVouts.
+    if (!script_sig_head.is_empty() && head_word > vouts_word)
+        || (!template_graffiti.is_empty() && graffiti_word > vouts_word)
+        || (!script_sig_tail.is_empty() && tail_word > vouts_word)
+    {
+        return Err(DecodeError::InvalidField);
+    }
 
     let prev_hash: &[u8; 32] = prev_hash_slice
         .try_into()
@@ -558,10 +571,34 @@ fn decode_mining_job(
 }
 
 fn validate_mining_job(job: &MiningJob<'_>) -> bool {
-    if job.script_sig_head.is_empty() || job.template_vouts.is_empty() || job.tx_count == 0 {
+    if job.script_sig_head.is_empty()
+        || job.template_vouts.is_empty()
+        || job.template_vout_count == 0
+        || job.tx_count == 0
+    {
         return false;
     }
-    if job.script_sig_len == 1 || usize::from(job.script_sig_len) > MAX_SCRIPTSIG_LEN {
+    if job.unallocated_sats > job.total_sats {
+        return false;
+    }
+    let Some(template_sats) = validate_template_vouts(job.template_vouts, job.template_vout_count)
+    else {
+        return false;
+    };
+    if template_sats > job.total_sats - job.unallocated_sats {
+        return false;
+    }
+    let static_script_sig_len =
+        job.script_sig_head.len() + job.template_graffiti.len() + job.script_sig_tail.len();
+    if static_script_sig_len > MAX_SCRIPTSIG_LEN {
+        return false;
+    }
+    if job.script_sig_len > 0
+        && (job.script_sig_len == 1
+            || usize::from(job.script_sig_len) > MAX_SCRIPTSIG_LEN
+            || job.graffiti_budget != 0
+            || static_script_sig_len >= usize::from(job.script_sig_len))
+    {
         return false;
     }
     if !job.merkle_path.len().is_multiple_of(32) || job.merkle_path.len() > MAX_MERKLE_PATH_LEN {
@@ -688,8 +725,8 @@ fn finalize_payload(payload: &mut [u8], total_words: usize) -> Result<usize, Enc
     Ok(payload_len)
 }
 
-/// Encode a `StratumMessage` as an unpacked single-segment Cap'n Proto payload
-/// (excluding the 4-byte transport length prefix) into `buf`.
+/// Encode a `StratumMessage` as an unpacked single-segment Cap'n Proto stream
+/// starting at Word 0 into `buf`.
 ///
 /// Returns the number of payload bytes written.
 ///
@@ -727,6 +764,10 @@ fn encode_register_request_payload(
     req: &RegisterRequest<'_>,
     payload: &mut [u8],
 ) -> Result<usize, EncodeError> {
+    if req.user_identity.len() > MAX_USER_IDENTITY_LEN || req.user_agent.len() > MAX_USER_AGENT_LEN
+    {
+        return Err(EncodeError::InvalidField);
+    }
     if payload.len() < 7 * WORD_BYTES {
         return Err(EncodeError::BufferTooSmall);
     }
@@ -746,9 +787,11 @@ fn encode_register_response_payload(
     resp: &RegisterResponse<'_>,
     payload: &mut [u8],
 ) -> Result<usize, EncodeError> {
-    if resp.status == RegisterStatus::Accepted
-        && (resp.session_extranonce.is_empty()
-            || resp.session_extranonce.len() > MAX_SESSION_EXTRANONCE_LEN)
+    if resp.server_identity.len() > MAX_SERVER_IDENTITY_LEN
+        || resp.server_agent.len() > MAX_SERVER_AGENT_LEN
+        || resp.reject_reason.len() > MAX_REASON_LEN
+        || resp.session_extranonce.len() > MAX_SESSION_EXTRANONCE_LEN
+        || (resp.status == RegisterStatus::Accepted && resp.session_extranonce.is_empty())
     {
         return Err(EncodeError::InvalidField);
     }
@@ -835,6 +878,7 @@ fn encode_submit_share_payload(
 ) -> Result<usize, EncodeError> {
     if share.miner_extranonce.is_empty()
         || share.miner_extranonce.len() > MAX_MINER_EXTRANONCE_LEN
+        || share.miner_graffiti.len() > MAX_MINER_GRAFFITI_LEN
         || share.coinbase_weight_need == 0
         || share.coinbase_weight_need > MAX_COINBASE_WEIGHT_NEED
     {
@@ -871,6 +915,9 @@ fn encode_share_response_payload(
     resp: &ShareResponse<'_>,
     payload: &mut [u8],
 ) -> Result<usize, EncodeError> {
+    if resp.reason.len() > MAX_REASON_LEN {
+        return Err(EncodeError::InvalidField);
+    }
     if payload.len() < 6 * WORD_BYTES {
         return Err(EncodeError::BufferTooSmall);
     }

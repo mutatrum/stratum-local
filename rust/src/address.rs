@@ -217,7 +217,10 @@ fn decode_bech32_address(
         .ok_or(AddressError::InvalidFormat)?;
     let hrp = &bytes[..sep];
     let data_part = &bytes[sep + 1..];
-    if hrp.is_empty() || hrp.len() > 4 || data_part.len() < 7 {
+    let valid_hrp = hrp.eq_ignore_ascii_case(b"bc")
+        || hrp.eq_ignore_ascii_case(b"tb")
+        || hrp.eq_ignore_ascii_case(b"bcrt");
+    if !valid_hrp || data_part.len() < 7 {
         return Err(AddressError::InvalidFormat);
     }
 

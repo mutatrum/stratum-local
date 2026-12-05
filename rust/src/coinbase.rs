@@ -283,6 +283,23 @@ pub fn build_block_header(
     header
 }
 
+/// Return `true` if `hash <= target`, evaluating both 32-byte arrays as
+/// 256-bit little-endian unsigned integers (Section 1.1).
+#[must_use]
+pub const fn check_target(hash: &[u8; 32], target: &[u8; 32]) -> bool {
+    let mut i = 32usize;
+    while i > 0 {
+        i -= 1;
+        if hash[i] < target[i] {
+            return true;
+        }
+        if hash[i] > target[i] {
+            return false;
+        }
+    }
+    true
+}
+
 /// Compute `SHA256(SHA256(data))`.
 #[cfg(feature = "sha2")]
 #[must_use]

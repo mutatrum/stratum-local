@@ -7,9 +7,9 @@
 use stratum_local::{
     CoinbaseParts, DecodeError, EncodeError, MAINNET_MAGIC, MAX_FRAME_SIZE, MAX_PREFIX_LEN,
     MAX_SLOT_ID, MiningJob, RegisterRequest, RegisterResponse, RegisterStatus, SetTarget,
-    ShareResponse, ShareStatus, StratumMessage, SubmitShare, build_txout,
-    coinbase_weight_need, compact_size_len, decode_frame, decode_payload, decode_slot,
-    encode_frame, encode_payload, encode_slot, expected_merkle_depth, is_valid_prefix,
+    ShareResponse, ShareStatus, StratumMessage, SubmitShare, TESTNET5_MAGIC, build_txout,
+    check_target, coinbase_weight_need, compact_size_len, decode_frame, decode_payload,
+    decode_slot, encode_frame, encode_payload, encode_slot, expected_merkle_depth, is_valid_prefix,
     parse_frame_len, prefix_len, read_compact_size, slot_encoded_len, stream_legacy_coinbase,
     validate_template_vouts, vout_compact_size_delta, write_compact_size,
 };
@@ -389,7 +389,7 @@ fn wire_encode_error_and_edge_cases() {
         template_graffiti: &[],
         script_sig_tail: &[],
         template_vout_count: 1,
-        template_vouts: &[0; 10],
+        template_vouts: &[0, 0, 0, 0, 0, 0, 0, 0, 1, 0x6a],
         merkle_path: &[],
         version: 0x2000_0000,
         prev_hash: &prev,
@@ -412,6 +412,147 @@ fn wire_encode_error_and_edge_cases() {
     assert_eq!(expected_merkle_depth(3), 2);
     assert_eq!(expected_merkle_depth(4), 2);
     assert_eq!(expected_merkle_depth(5), 3);
+}
+
+#[test]
+fn mining_job_and_sender_validation_bounds() {
+    let mut buf = [0u8; 64];
+    let mut out = [0u8; 256];
+    let mut job_buf = [0u8; 512];
+
+    // Non-accepted RegisterResponse with oversized sessionExtranonce (> 8 bytes) rejected.
+    let bad_rej_resp = StratumMessage::RegisterResponse(RegisterResponse {
+        status: RegisterStatus::Rejected,
+        network_magic: TESTNET5_MAGIC,
+        server_identity: "s",
+        server_agent: "a",
+        session_extranonce: &[0u8; 9],
+        reject_reason: "server-full",
+    });
+    assert_eq!(
+        encode_frame(&bad_rej_resp, &mut buf),
+        Err(EncodeError::InvalidField)
+    );
+
+    // Sender text length bounds enforced on encode (Appendix B.1).
+    let long_id = "x".repeat(65);
+    let bad_req = StratumMessage::RegisterRequest(RegisterRequest {
+        user_identity: &long_id,
+        user_agent: "ua",
+        nominal_hash_rate: 0,
+    });
+    assert_eq!(
+        encode_frame(&bad_req, &mut out),
+        Err(EncodeError::InvalidField)
+    );
+
+    let long_reason = "r".repeat(129);
+    let bad_sr = StratumMessage::ShareResponse(ShareResponse {
+        share_id: 1,
+        job_id: 1,
+        status: ShareStatus::Rejected,
+        block_found: false,
+        reason: &long_reason,
+    });
+    assert_eq!(
+        encode_frame(&bad_sr, &mut out),
+        Err(EncodeError::InvalidField)
+    );
+
+    // MiningJob validation parity with MessageValidator::validateMiningJob.
+    let prev = [0xAA; 32];
+    let base_job = MiningJob {
+        job_id: 1,
+        version_rolling_mask: 0x1FFF_FFE0,
+        coinbase_version: 2,
+        coinbase_sequence: 0xFFFF_FFFF,
+        coinbase_lock_time: 0,
+        script_sig_head: &[0x01, 0x01],
+        template_graffiti: &[],
+        script_sig_tail: &[],
+        template_vout_count: 1,
+        template_vouts: &[0, 0, 0, 0, 0, 0, 0, 0, 1, 0x6a],
+        merkle_path: &[],
+        version: 0x2000_0000,
+        prev_hash: &prev,
+        ntime: 1_700_000_000,
+        nbits: 0x207F_FFFF,
+        height: 1,
+        total_sats: 5_000_000_000,
+        unallocated_sats: 5_000_000_000,
+        tx_count: 1,
+        coinbase_weight_budget: 8000,
+        graffiti_budget: 32,
+        script_sig_len: 0,
+    };
+
+    let mut bad_job = base_job;
+    bad_job.unallocated_sats = bad_job.total_sats + 1;
+    assert_eq!(
+        encode_frame(&StratumMessage::MiningJob(bad_job), &mut job_buf),
+        Err(EncodeError::InvalidField)
+    );
+
+    // Closed mode with non-zero graffitiBudget must fail.
+    let mut bad_closed = base_job;
+    bad_closed.script_sig_len = 16;
+    bad_closed.graffiti_budget = 1;
+    assert_eq!(
+        encode_frame(&StratumMessage::MiningJob(bad_closed), &mut job_buf),
+        Err(EncodeError::InvalidField)
+    );
+
+    // Closed mode with no room for minerExtranonce must fail.
+    let mut bad_closed_full = base_job;
+    bad_closed_full.script_sig_len = 2;
+    bad_closed_full.graffiti_budget = 0;
+    assert_eq!(
+        encode_frame(&StratumMessage::MiningJob(bad_closed_full), &mut job_buf),
+        Err(EncodeError::InvalidField)
+    );
+
+    // Malformed templateVouts must fail.
+    let mut bad_vouts = base_job;
+    bad_vouts.template_vouts = &[0; 10];
+    assert_eq!(
+        encode_frame(&StratumMessage::MiningJob(bad_vouts), &mut job_buf),
+        Err(EncodeError::InvalidField)
+    );
+
+    // Segment 0 blob ordering: scriptSigHead after templateVouts must be rejected on decode.
+    let mut out_of_order = hex_decode(TV3_MINING_JOB);
+    // Point scriptSigHead (Word 12, bytes 96..103) to Word 33 (offset = 33 - 13 = 20, len = 7).
+    let bad_head_ptr: u64 = 1u64 | (20u64 << 2) | (2u64 << 32) | (7u64 << 35);
+    out_of_order[96..104].copy_from_slice(&bad_head_ptr.to_le_bytes());
+    assert_eq!(
+        decode_payload(&out_of_order),
+        Err(DecodeError::InvalidField)
+    );
+}
+
+#[test]
+fn check_target_little_endian_comparison() {
+    let mut target = [0u8; 32];
+    target[30] = 0x01;
+
+    // Equal meets target.
+    assert!(check_target(&target, &target));
+
+    // Strictly lower in high byte meets target even if lower bytes are 0xFF.
+    let mut lower = [0xFFu8; 32];
+    lower[30] = 0x00;
+    lower[31] = 0x00;
+    assert!(check_target(&lower, &target));
+
+    // Higher in lowest byte fails when upper bytes are equal.
+    let mut higher_low = target;
+    higher_low[0] = 0x01;
+    assert!(!check_target(&higher_low, &target));
+
+    // Higher in MSB fails.
+    let mut higher_msb = [0u8; 32];
+    higher_msb[31] = 0x01;
+    assert!(!check_target(&higher_msb, &target));
 }
 
 // --- Section 8.1 & 8.2 Legacy Coinbase Streaming, Budgets, Merkle, Header ---
@@ -788,6 +929,11 @@ fn address_decoding_vectors() {
     assert_eq!(
         decode_script_pubkey("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t5", &mut out),
         Err(AddressError::BadChecksum)
+    );
+    // Double separator producing invalid HRP "bc1" must be rejected.
+    assert_eq!(
+        decode_script_pubkey("bc11qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", &mut out),
+        Err(AddressError::InvalidFormat)
     );
 }
 

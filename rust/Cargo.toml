@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.87"
 license = "BSD-2-Clause OR CC0-1.0"
 description = "Zero-allocation no_std implementation of the Stratum Local mining protocol"
+readme = "README.md"
 repository = "https://git.mutatrum.com/mutatrum/stratum-local"
 keywords = ["bitcoin", "mining", "stratum", "no-std", "capnp"]
 categories = ["no-std", "encoding", "network-programming"]
