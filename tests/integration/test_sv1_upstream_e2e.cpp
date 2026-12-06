@@ -1,3 +1,4 @@
+#include "test_helpers.h"
 #include "stratum-local/sv1/sv1_downstream.h"
 #include "stratum-local/sv1/sv1_upstream.h"
 #include "stratum-local/sv1/sv1_protocol.h"
@@ -438,6 +439,7 @@ void test_sv1_upstream_bridge_e2e() {
         auto job = msg.getMiningJob();
         received_job_id = job.getJobId();
         assert(received_job_id == 1); // first downstream job id, mapped from the pool job id
+        assert(job.getHeight() == 11346); // BIP 34 push 02 52 2c -> 0x2c52
         assert(job.getVersionRollingMask() == 0x1fffe000); // narrowed by the pool during mining.configure
         // The miner's 4-byte extranonce occupies 16 WU and must fit the budget.
         assert(job.getCoinbaseWeightBudget() >= 16);

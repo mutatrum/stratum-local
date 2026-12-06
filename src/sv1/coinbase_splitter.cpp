@@ -119,6 +119,7 @@ bool CoinbaseSplitter::parse_coinb_to_job(
 
     // The remaining bytes of coinb1 are the leading scriptSig bytes (e.g. BIP34 height)
     std::span<const uint8_t> coinb1_script_prefix = coinb1.subspan(c1_ofs);
+    out_job.height = decode_bip34_height(coinb1_script_prefix).value_or(0);
     out_job.script_sig_head.assign(coinb1_script_prefix.begin(), coinb1_script_prefix.end());
     out_job.script_sig_head.insert(out_job.script_sig_head.end(), extranonce1.begin(), extranonce1.end());
 

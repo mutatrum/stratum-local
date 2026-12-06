@@ -1,3 +1,4 @@
+#include "test_helpers.h"
 #include "stratum-local/common.h"
 #include "stratum-local/framing.h"
 #include "stratum-local/message_validator.h"

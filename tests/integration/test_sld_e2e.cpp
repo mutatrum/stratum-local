@@ -1,3 +1,4 @@
+#include "test_helpers.h"
 #include "stratum-local/sld/sld_daemon.h"
 #include "stratum-local/sld/topology.h"
 #include "stratum-local/tcp_server.h"

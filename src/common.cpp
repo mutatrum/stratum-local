@@ -925,24 +925,46 @@ bool validate_miner_vouts(
     return true;
 }
 
-std::vector<uint8_t> encode_bip34_height(uint32_t height) {
-    std::vector<uint8_t> height_bytes;
-    uint32_t temp = height;
-    while (temp > 0) {
-        height_bytes.push_back(static_cast<uint8_t>(temp & 0xff));
-        temp >>= 8;
+std::optional<uint32_t> decode_bip34_height(std::span<const uint8_t> script_sig) {
+    if (script_sig.empty()) {
+        return std::nullopt;
     }
 
-    if (height_bytes.empty()) {
-        height_bytes.push_back(0x00);
-    } else if (height_bytes.back() & 0x80) {
-        height_bytes.push_back(0x00);
+    const uint8_t op = script_sig[0];
+    if (op == 0x00) {
+        return 0;
+    }
+    if (op >= 0x51 && op <= 0x60) {
+        return static_cast<uint32_t>(op - 0x50);
     }
 
-    std::vector<uint8_t> result;
-    result.push_back(static_cast<uint8_t>(height_bytes.size()));
-    result.insert(result.end(), height_bytes.begin(), height_bytes.end());
-    return result;
+    // Direct push of a non-negative CScriptNum (1..4 bytes, or 5 bytes when bit 31
+    // requires a trailing 0x00 sign byte).
+    if (op >= 1 && op <= 4) {
+        if (script_sig.size() < static_cast<size_t>(1 + op)) {
+            return std::nullopt;
+        }
+        if ((script_sig[op] & 0x80) != 0) {
+            return std::nullopt;
+        }
+        uint32_t height = 0;
+        for (size_t i = 0; i < op; ++i) {
+            height |= static_cast<uint32_t>(script_sig[1 + i]) << (8 * i);
+        }
+        return height;
+    }
+    if (op == 5) {
+        if (script_sig.size() < 6 || script_sig[5] != 0x00) {
+            return std::nullopt;
+        }
+        uint32_t height = 0;
+        for (size_t i = 0; i < 4; ++i) {
+            height |= static_cast<uint32_t>(script_sig[1 + i]) << (8 * i);
+        }
+        return height;
+    }
+
+    return std::nullopt;
 }
 
 bool check_target(const std::array<uint8_t, 32> &hash,

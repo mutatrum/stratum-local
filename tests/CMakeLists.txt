@@ -1,5 +1,6 @@
 # Test CMakeLists.txt
 add_compile_options(-UNDEBUG)
+include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
 # ==============================================================================
 # 1. Unit Tests (Pure Logic, Codecs, Transports & IPC)
