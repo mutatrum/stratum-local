@@ -1,0 +1,98 @@
+name: Nightly Sanitizers & Fuzzing
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Fuzz duration in seconds per target'
+        required: false
+        default: '300'
+      workers:
+        description: 'Parallel libFuzzer workers per target'
+        required: false
+        default: '4'
+
+jobs:
+  sanitizers-and-fuzz:
+    name: ASan/UBSan CTest & libFuzzer Soak
+    runs-on: podman-builder
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ASan/UBSan tests and libFuzzer soak in Ubuntu 24.04 container
+        env:
+          APT_MIRROR: ${{ secrets.APT_MIRROR }}
+          FUZZ_DURATION: ${{ inputs.duration || '300' }}
+          FUZZ_WORKERS: ${{ inputs.workers || '4' }}
+        run: |
+          set -euo pipefail
+          mkdir -p fuzz-artifacts
+
+          podman run --rm \
+            --cap-add=SYS_PTRACE \
+            -v "${PWD}:/workspace" \
+            -w /workspace \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -e APT_MIRROR="${APT_MIRROR}" \
+            -e FUZZ_DURATION="${FUZZ_DURATION}" \
+            -e FUZZ_WORKERS="${FUZZ_WORKERS}" \
+            ubuntu:24.04 \
+            bash -lc '
+              set -euo pipefail
+
+              if [ -n "${APT_MIRROR:-}" ] && [ "${APT_MIRROR}" != "archive.ubuntu.com" ]; then
+                sed -i "s|archive.ubuntu.com|${APT_MIRROR}|g; s|security.ubuntu.com|${APT_MIRROR}|g" /etc/apt/sources.list.d/ubuntu.sources
+              fi
+
+              apt-get update && apt-get install -y --no-install-recommends \
+                clang-18 \
+                cmake \
+                ninja-build \
+                pkg-config \
+                capnproto \
+                libcapnp-dev \
+                zlib1g-dev \
+                ca-certificates
+
+              cmake -S /workspace -B /tmp/build-fuzz -G Ninja \
+                -DCMAKE_C_COMPILER=clang-18 \
+                -DCMAKE_CXX_COMPILER=clang++-18 \
+                -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+                -DENABLE_FUZZING=ON
+
+              cmake --build /tmp/build-fuzz -j4
+
+              echo "=== Running unit & integration tests under ASan/UBSan ==="
+              ctest --test-dir /tmp/build-fuzz --output-on-failure -j1 -E "^(test_multicast|fuzz_smoke_)"
+
+              TARGETS=(
+                fuzz_wire_validator
+                fuzz_json_codec
+                fuzz_sv1_protocol
+                fuzz_address_endpoint
+              )
+
+              for target in "${TARGETS[@]}"; do
+                echo "=== Fuzzing ${target} for ${FUZZ_DURATION}s (${FUZZ_WORKERS} workers) ==="
+                mkdir -p "/tmp/corpus/${target}"
+                "/tmp/build-fuzz/tests/fuzz/${target}" \
+                  "/tmp/corpus/${target}" \
+                  "/workspace/tests/fuzz/corpus/${target}" \
+                  -max_total_time="${FUZZ_DURATION}" \
+                  -max_len=4096 \
+                  -jobs="${FUZZ_WORKERS}" \
+                  -workers="${FUZZ_WORKERS}" \
+                  -artifact_prefix="/workspace/fuzz-artifacts/${target}_"
+              done
+            '
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-artifacts
+          path: fuzz-artifacts/
+          if-no-files-found: ignore
