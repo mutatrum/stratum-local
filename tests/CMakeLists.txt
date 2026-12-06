@@ -158,3 +158,10 @@ add_test(NAME test_tag_e2e COMMAND test_tag_e2e)
 add_executable(test_sld_e2e integration/test_sld_e2e.cpp)
 target_link_libraries(test_sld_e2e PRIVATE stratum_common stratum_proto)
 add_test(NAME test_sld_e2e COMMAND test_sld_e2e)
+
+# ==============================================================================
+# 3. libFuzzer Targets (built when -DENABLE_FUZZING=ON with Clang)
+# ==============================================================================
+if(ENABLE_FUZZING)
+    add_subdirectory(fuzz)
+endif()
