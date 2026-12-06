@@ -30,6 +30,46 @@ find_package(Threads REQUIRED)
 # Optional static linking of Cap'n Proto, KJ, OpenSSL, libstdc++, and libgcc (keeps glibc dynamic for NSS/DNS)
 option(STATIC_LINK "Statically link Cap'n Proto, KJ, OpenSSL, libstdc++, and libgcc" OFF)
 
+# Optional AddressSanitizer + UndefinedBehaviorSanitizer
+option(ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
+# Optional libFuzzer targets (Clang only; implies ASan + UBSan)
+option(ENABLE_FUZZING "Build libFuzzer targets under tests/fuzz (requires Clang; enables ASan + UBSan)" OFF)
+
+if(ENABLE_FUZZING)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "ENABLE_FUZZING=ON requires Clang (e.g. -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18)")
+    endif()
+    set(ENABLE_SANITIZERS ON)
+endif()
+
+if(ENABLE_SANITIZERS)
+    if(STATIC_LINK)
+        message(FATAL_ERROR "ENABLE_SANITIZERS / ENABLE_FUZZING cannot be combined with STATIC_LINK=ON")
+    endif()
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR "ENABLE_SANITIZERS requires GCC or Clang")
+    endif()
+    if(ENABLE_FUZZING)
+        message(STATUS "Fuzzing enabled (libFuzzer + ASan + UBSan)")
+        add_compile_options(
+            -fsanitize=fuzzer-no-link,address,undefined
+            -fno-omit-frame-pointer
+            -fno-sanitize-recover=undefined
+            -g
+        )
+    else()
+        message(STATUS "Sanitizers enabled (ASan + UBSan)")
+        add_compile_options(
+            -fsanitize=address,undefined
+            -fno-omit-frame-pointer
+            -fno-sanitize-recover=undefined
+            -g
+        )
+    endif()
+    add_link_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+endif()
+
 # Optional TLS client support via kj-tls
 option(ENABLE_TLS "Enable native TLS client support via kj-tls" OFF)
 if(ENABLE_TLS)

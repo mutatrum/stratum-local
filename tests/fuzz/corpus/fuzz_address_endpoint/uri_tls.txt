@@ -1,0 +1,1 @@
+stratum-local+tls://pool.example.com:4332?ca=/etc/ssl/ca.crt
