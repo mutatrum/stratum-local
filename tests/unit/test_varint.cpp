@@ -4,67 +4,6 @@
 #include <iostream>
 #include <vector>
 
-void test_varint_encoding_decoding() {
-    std::cout << "[RUN] test_varint_encoding_decoding..." << std::endl;
-
-    struct TestCase {
-        uint64_t value;
-        size_t expected_len;
-        std::vector<uint8_t> expected_bytes;
-    };
-
-    std::vector<TestCase> cases = {
-        {0, 1, {0x00}},
-        {1, 1, {0x01}},
-        {127, 1, {0x7f}},
-        {128, 2, {0x80, 0x01}},
-        {255, 2, {0xff, 0x01}},
-        {16383, 2, {0xff, 0x7f}},
-        {16384, 3, {0x80, 0x80, 0x01}},
-        {2097151, 3, {0xff, 0xff, 0x7f}},
-        {2097152, 4, {0x80, 0x80, 0x80, 0x01}},
-        {0xffffffffffffffffULL, 10, {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}}
-    };
-
-    for (const auto &tc : cases) {
-        uint8_t buf[16] = {0};
-        size_t written = stratum_local::encode_varint7(tc.value, buf);
-        assert(written == tc.expected_len);
-        for (size_t i = 0; i < written; ++i) {
-            assert(buf[i] == tc.expected_bytes[i]);
-        }
-
-        uint64_t decoded_val = 0;
-        size_t consumed = 0;
-        bool ok = stratum_local::decode_varint7(std::span<const uint8_t>(buf, written), decoded_val, consumed);
-        assert(ok);
-        assert(decoded_val == tc.value);
-        assert(consumed == tc.expected_len);
-    }
-
-    std::cout << "  -> All varint encoding/decoding test cases passed!" << std::endl;
-}
-
-void test_varint_error_handling() {
-    std::cout << "[RUN] test_varint_error_handling..." << std::endl;
-
-    // Truncated buffer: continuation bit is set on last byte
-    std::vector<uint8_t> truncated = {0x80, 0x80}; // expects more bytes
-    uint64_t val = 0;
-    size_t consumed = 0;
-    bool ok = stratum_local::decode_varint7(truncated, val, consumed);
-    assert(!ok);
-    assert(consumed == 0);
-
-    // Empty buffer
-    std::vector<uint8_t> empty;
-    ok = stratum_local::decode_varint7(empty, val, consumed);
-    assert(!ok);
-    assert(consumed == 0);
-
-    std::cout << "  -> Truncated and empty buffer error handling passed!" << std::endl;
-}
-
 void test_target_boundary_checks() {
     std::cout << "[RUN] test_target_boundary_checks..." << std::endl;
 
@@ -107,8 +46,6 @@ void test_bip34_height_encoding() {
 }
 
 int main() {
-    test_varint_encoding_decoding();
-    test_varint_error_handling();
     test_target_boundary_checks();
     test_bip34_height_encoding();
 

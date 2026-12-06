@@ -228,7 +228,7 @@ void test_stratum_server_6_layer_validation() {
     job.graffiti_budget = 16;
     job.coinbase_weight_budget = 4000;
     job.root_context.emplace().max_coinbase_weight = 8000;
-    validator->upsertJob(job);
+    validator->upsertAndPruneJobs(job);
     assert(validator->isEnabled());
 
     std::vector<uint8_t> session_extranonce = {0x01};
@@ -325,7 +325,7 @@ void test_stratum_server_6_layer_validation() {
         auto tight_job = job;
         tight_job.job_id = 503;
         tight_job.root_context.emplace().max_coinbase_weight = res.coinbase_weight - 1;
-        validator->upsertJob(tight_job);
+        validator->upsertAndPruneJobs(tight_job);
         auto over_msg = make_share(503, valid_miner_en, job.version, job.ntime, 0x43434343U);
         auto over = validator->validateShare(
             over_msg->getRoot<stratum::capnp::StratumMessage>().getSubmitShare(),
@@ -343,7 +343,7 @@ void test_stratum_server_6_layer_validation() {
         auto hard_job = job;
         hard_job.job_id = 504;
         hard_job.nbits = 0x1d00ffffU;
-        validator->upsertJob(hard_job);
+        validator->upsertAndPruneJobs(hard_job);
         auto bad_pow_msg = make_share(504, valid_miner_en, hard_job.version, hard_job.ntime, 0x44444444U);
         auto bad_pow = validator->validateShare(
             bad_pow_msg->getRoot<stratum::capnp::StratumMessage>().getSubmitShare(),
@@ -354,7 +354,7 @@ void test_stratum_server_6_layer_validation() {
         auto hard_tight_job = hard_job;
         hard_tight_job.job_id = 505;
         hard_tight_job.root_context.emplace().max_coinbase_weight = res.coinbase_weight - 1;
-        validator->upsertJob(hard_tight_job);
+        validator->upsertAndPruneJobs(hard_tight_job);
         auto bad_pow_over_msg = make_share(505, valid_miner_en, hard_tight_job.version, hard_tight_job.ntime, 0x45454545U);
         auto bad_pow_over = validator->validateShare(
             bad_pow_over_msg->getRoot<stratum::capnp::StratumMessage>().getSubmitShare(),
@@ -384,7 +384,7 @@ void test_stratum_server_6_layer_validation() {
         auto closed_job = job;
         closed_job.job_id = 501;
         closed_job.script_sig_len = 12; // 4 (head) + 5 (valid_miner_en) = 9 != 12
-        validator->upsertJob(closed_job);
+        validator->upsertAndPruneJobs(closed_job);
 
         auto msg = make_share(501, valid_miner_en, job.version, job.ntime, 3);
         auto res = validator->validateShare(
@@ -419,7 +419,7 @@ void test_stratum_server_6_layer_validation() {
         auto wrapped_job = job;
         wrapped_job.job_id = 502;
         wrapped_job.script_sig_head.insert(wrapped_job.script_sig_head.end(), {0x53, 0x4c, 0xff});
-        validator->upsertJob(wrapped_job);
+        validator->upsertAndPruneJobs(wrapped_job);
 
         auto msg_wrapped = make_share(502, toxic_en, job.version, job.ntime, 6);
         std::vector<uint8_t> toxic_graffiti(16, 0xaf);
@@ -435,7 +435,7 @@ void test_stratum_server_6_layer_validation() {
         nonstd_validator->setMinDifficulty(0.00001);
         nonstd_validator->setAllowUnallocated(true);
         nonstd_validator->setAllowNonStandardPayouts(true);
-        nonstd_validator->upsertJob(wrapped_job);
+        nonstd_validator->upsertAndPruneJobs(wrapped_job);
 
         std::vector<uint8_t> multisig_spk(6, 0xae); // 6 * 80 = 480 > 400
         std::vector<uint8_t> toxic_vouts;
@@ -460,7 +460,7 @@ void test_stratum_server_6_layer_validation() {
         auto next_tip_job = job;
         next_tip_job.job_id = 600;
         next_tip_job.prev_hash.fill(0x22);
-        validator->upsertJob(next_tip_job);
+        validator->upsertAndPruneJobs(next_tip_job);
 
         // Superseded-tip job 500 -> stale-prevhash
         auto msg_old_tip = make_share(500, valid_miner_en, job.version, job.ntime, 8);
@@ -484,7 +484,7 @@ void test_stratum_server_6_layer_validation() {
         auto bad_job = job;
         bad_job.job_id = 502;
         bad_job.script_sig_len = 1;
-        validator->upsertJob(bad_job);
+        validator->upsertAndPruneJobs(bad_job);
 
         auto msg = make_share(502, valid_miner_en, job.version, job.ntime, 5);
         auto res = validator->validateShare(
@@ -814,8 +814,9 @@ void test_unregistered_session_guards() {
 
     stratum_local::StratumServer server(0);
     bool callback_invoked = false;
-    server.setShareCallback([&](const stratum::capnp::SubmitShare::Reader&,
-                                std::shared_ptr<stratum_local::ClientSession>) {
+    server.setAsyncShareCallback([&](const stratum::capnp::SubmitShare::Reader&,
+                                     std::shared_ptr<stratum_local::ClientSession>)
+                                     -> kj::Promise<stratum_local::StratumServer::ShareResult> {
         callback_invoked = true;
         return stratum_local::StratumServer::ShareResult{
             stratum::capnp::ShareStatus::ACCEPTED, "", false, std::nullopt};
@@ -978,7 +979,7 @@ void test_validator_outage_clear_and_hard_expiry() {
     job.nbits = 0x1d00ffff;
     job.ntime = 1700000000;
     job.created_at = std::chrono::steady_clock::now();
-    validator.upsertJob(job);
+    validator.upsertAndPruneJobs(job);
     assert(validator.getJob(77).has_value());
 
     // 1. clearJobs() immediately purges active jobs so shares reject as stale-job
@@ -999,7 +1000,7 @@ void test_validator_outage_clear_and_hard_expiry() {
     stratum_local::MiningJobData aged_job = job;
     aged_job.job_id = 78;
     aged_job.created_at = std::chrono::steady_clock::now() - std::chrono::seconds(120);
-    validator.upsertJob(aged_job);
+    validator.upsertAndPruneJobs(aged_job);
     assert(validator.getJob(78).has_value());
 
     share.setJobId(78);

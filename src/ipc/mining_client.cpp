@@ -205,22 +205,6 @@ bool MiningClient::obtainMining() {
     }
 }
 
-bool MiningClient::isInitialBlockDownload() {
-    if (!isConnected()) {
-        return true;
-    }
-
-    try {
-        auto& ws = m_rpc_client->getWaitScope();
-        auto req = m_mining.isInitialBlockDownloadRequest();
-        fillContext(req.initContext());
-        return req.send().wait(ws).getResult();
-    } catch (const kj::Exception&) {
-        disconnect();
-        return true;
-    }
-}
-
 std::optional<ChainTip> MiningClient::getTip() {
     if (!isConnected()) {
         return std::nullopt;

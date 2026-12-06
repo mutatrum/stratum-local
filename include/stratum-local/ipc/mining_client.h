@@ -54,7 +54,6 @@ public:
     bool isConnected() const;
 
     // Node state inquiry
-    bool isInitialBlockDownload();
     // Lightweight tip inquiry (no block assembly or mempool lock).
     // Returns std::nullopt on IPC error (disconnecting) or if the node has no tip yet.
     std::optional<ChainTip> getTip();

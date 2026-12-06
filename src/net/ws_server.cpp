@@ -971,43 +971,6 @@ void StratumWsServer::processPendingBroadcasts() {
     }
 }
 
-kj::Promise<void> StratumWsServer::broadcastMiningJob(JobBuffer capnp_shared) {
-    queueBroadcast(capnp_shared);
-    std::shared_ptr<const std::string> json_shared;
-    std::vector<std::shared_ptr<WsClientSession>> sessions_snapshot;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        json_shared = m_current_job_json_ptr;
-        m_pending_broadcasts.clear();
-        m_pending_json_broadcasts.clear();
-
-        sessions_snapshot.reserve(m_sessions.size());
-        for (const auto& [sid, session] : m_sessions) {
-            if (session->ws != nullptr && !session->is_closed) {
-                sessions_snapshot.push_back(session);
-            }
-        }
-    }
-
-    kj::Vector<kj::Promise<void>> sends;
-    for (const auto& session : sessions_snapshot) {
-        if (session->ws == nullptr || session->is_closed) continue;
-        if (session->type == SessionType::CAPNP) {
-            OutboundWsMessage msg;
-            msg.is_json = false;
-            msg.binary = capnp_shared;
-            sends.add(enqueueMessage(session, std::move(msg), true));
-        } else if (session->type == SessionType::JSON && json_shared) {
-            OutboundWsMessage msg;
-            msg.is_json = true;
-            msg.text = json_shared;
-            sends.add(enqueueMessage(session, std::move(msg), true));
-        }
-    }
-
-    return kj::joinPromises(sends.releaseAsArray());
-}
-
 size_t StratumWsServer::activeClientCount() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_sessions.size();

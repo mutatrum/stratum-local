@@ -75,31 +75,7 @@ constexpr size_t MAX_SERVER_AGENT_LEN = 128;
 constexpr size_t MAX_REJECT_REASON_LEN = 128;
 
 // ==============================================================================
-// 1. LEB128 (7-Bit Continuation Varint) Encoding & Decoding
-// ==============================================================================
-
-/**
- * Encodes a 64-bit unsigned integer into 7-bit continuation varint format (LEB128).
- * Consumes 1 byte for values 0..127, 2 bytes for 128..16383, etc.
- *
- * @param val The value to encode.
- * @param out Buffer with capacity of at least 10 bytes.
- * @return Number of bytes written.
- */
-size_t encode_varint7(uint64_t val, uint8_t *out);
-
-/**
- * Decodes a 7-bit continuation varint (LEB128) from a byte span.
- *
- * @param in Input byte slice.
- * @param val Output decoded value.
- * @param consumed Output number of bytes consumed from input.
- * @return True on successful decode, false on truncated buffer or integer overflow.
- */
-bool decode_varint7(std::span<const uint8_t> in, uint64_t &val, size_t &consumed);
-
-// ==============================================================================
-// 2. Cryptographic Hashing (Double SHA-256)
+// 1. Cryptographic Hashing (Double SHA-256)
 // ==============================================================================
 
 /**

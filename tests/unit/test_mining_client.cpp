@@ -301,10 +301,6 @@ void test_mining_client_ipc_flow() {
     assert(!client.usesLegacySubmit());
     std::cout << "  [PASS] EzRpcClient connected and exchanged ThreadMaps." << std::endl;
 
-    // Verify IBD check
-    assert(!client.isInitialBlockDownload());
-    std::cout << "  [PASS] isInitialBlockDownload() reported false." << std::endl;
-
     // Verify createNewBlock template extraction
     auto job_opt = client.createNewBlock();
     assert(job_opt.has_value());

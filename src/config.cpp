@@ -44,13 +44,6 @@ bool decode_bitcoin_address(const std::string& addr, std::vector<uint8_t>& scrip
     return false;
 }
 
-std::string encode_bitcoin_address(const std::vector<uint8_t>& script_pubkey, const std::string& hrp, bool is_testnet) {
-    if (script_pubkey.empty()) return "";
-    char out[MAX_ADDRESS_STRING_LEN] = {0};
-    scriptpubkey_to_address(script_pubkey.data(), script_pubkey.size(), out, sizeof(out), hrp.c_str(), is_testnet);
-    return std::string(out);
-}
-
 bool parse_payout_rule(const std::string& spec_str, PayoutRule& rule, std::string& err_msg) {
     size_t start = spec_str.find_first_not_of(" \t\r\n");
     if (start == std::string::npos) {

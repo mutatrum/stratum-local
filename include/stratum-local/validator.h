@@ -118,7 +118,6 @@ public:
         const MiningJobData& job,
         std::chrono::seconds expiry_dur = std::chrono::seconds(180));
 
-    void upsertJob(const MiningJobData& job);
     void clearJobs();
     std::optional<MiningJobData> getJob(uint32_t job_id) const;
 

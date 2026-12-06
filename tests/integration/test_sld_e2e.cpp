@@ -255,8 +255,9 @@ void test_sld_inproc_chain_e2e() {
     root_server.setCurrentJob(root_job_buf);
 
     size_t root_shares_received = 0;
-    root_server.setShareCallback([&](const stratum::capnp::SubmitShare::Reader&,
-                                     std::shared_ptr<ClientSession>) {
+    root_server.setAsyncShareCallback([&](const stratum::capnp::SubmitShare::Reader&,
+                                          std::shared_ptr<ClientSession>)
+                                          -> kj::Promise<StratumTcpServer::ShareResult> {
         root_shares_received++;
         return StratumTcpServer::ShareResult{
             stratum::capnp::ShareStatus::ACCEPTED, "", false, std::nullopt, 1.0};

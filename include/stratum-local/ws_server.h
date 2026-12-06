@@ -159,9 +159,6 @@ public:
     // Ingest an already upgraded or synthetic WebSocket session
     kj::Promise<void> acceptSession(kj::Own<kj::WebSocket> ws, SessionType type = SessionType::CAPNP);
 
-    // Broadcast a new mining job to all connected active clients
-    kj::Promise<void> broadcastMiningJob(JobBuffer serialized_capnp_job);
-
     // Thread-safe broadcast queuing and processing on the event loop thread
     void queueBroadcast(JobBuffer job);
     void processPendingBroadcasts();

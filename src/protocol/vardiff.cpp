@@ -249,16 +249,6 @@ ShareTargetResolution VardiffEngine::resolveShareTarget(
     return {ShareTargetStatus::LOW_DIFFICULTY, effective_diff, purged_older};
 }
 
-bool VardiffEngine::checkShareTarget(
-    VardiffSessionState& state,
-    uint8_t target_id,
-    const std::array<uint8_t, 32>& header_hash,
-    const std::array<uint8_t, 32>& network_target) const {
-
-    auto res = resolveShareTarget(state, target_id, header_hash, network_target);
-    return res.status == ShareTargetStatus::ACCEPTED;
-}
-
 std::optional<std::array<uint8_t, 32>> VardiffEngine::recordShare(
     VardiffSessionState& state,
     const std::array<uint8_t, 32>& max_target,
@@ -379,32 +369,6 @@ std::optional<std::array<uint8_t, 32>> VardiffEngine::recordShare(
     state.window_start = now;
     state.last_retarget_time = now;
     return state.current_target;
-}
-
-void VardiffEngine::recordProxyShare(
-    VardiffSessionState& state,
-    double share_diff,
-    std::chrono::steady_clock::time_point now) {
-
-    state.is_proxy = true;
-    state.total_shares_accepted++;
-    state.total_difficulty_accepted += share_diff;
-    state.window_shares++;
-    state.shares_since_diff_change++;
-
-    double dt = std::chrono::duration<double>(now - state.last_share_time).count();
-    if (dt <= 0.0) dt = 0.001;
-    state.last_share_time = now;
-    state.at_min_diff_drought = false;
-
-    // EMA window for proxy share difficulty rate
-    double ema_win = (m_config.ema_window_s > 0.0) ? m_config.ema_window_s : 180.0;
-    double dexp = dt / ema_win;
-    if (dexp > 36.0) dexp = 36.0;
-    double fprop = 1.0 - 1.0 / std::exp(dexp);
-    double ftotal = 1.0 + fprop;
-    state.dsps += (share_diff / dt * fprop);
-    state.dsps /= ftotal;
 }
 
 RetargetResult VardiffEngine::evaluateDrought(
@@ -536,15 +500,6 @@ double VardiffEngine::getEstimatedHashrate(
 double VardiffEngine::getConfidenceMarginPct(const VardiffSessionState& state) const {
     double n = std::max(static_cast<double>(state.total_shares_accepted), 1.0);
     return (1.96 / std::sqrt(n)) * 100.0;
-}
-
-double VardiffEngine::getDroughtProbability(
-    const VardiffSessionState& state,
-    std::chrono::steady_clock::time_point now) const {
-    double silence_s = std::chrono::duration<double>(now - state.last_share_time).count();
-    if (silence_s <= 0.0) return 1.0;
-    double lambda = (m_config.target_share_interval_s > 0.0) ? (1.0 / m_config.target_share_interval_s) : 0.1;
-    return std::exp(-lambda * silence_s);
 }
 
 double VardiffEngine::getSessionHashrate(
