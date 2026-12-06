@@ -155,13 +155,6 @@ public:
         const std::array<uint8_t, 32>& network_target,
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
-    // Verify share PoW against the target identified by target_id (or network target).
-    bool checkShareTarget(
-        VardiffSessionState& state,
-        uint8_t target_id,
-        const std::array<uint8_t, 32>& header_hash,
-        const std::array<uint8_t, 32>& network_target) const;
-
     // Record accepted share, update telemetry, and evaluate if retarget is needed (timerless / event-driven)
     // Returns new 32-byte target if retarget was triggered, otherwise std::nullopt
     std::optional<std::array<uint8_t, 32>> recordShare(
@@ -169,13 +162,6 @@ public:
         const std::array<uint8_t, 32>& max_target,
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now(),
         double share_diff = 0.0);
-
-    // Record accepted share from an aggregator proxy (nominal_hash_rate == 0).
-    // Updates hashrate estimation without retargeting the proxy session's floor target.
-    void recordProxyShare(
-        VardiffSessionState& state,
-        double share_diff,
-        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
     // Evaluate silence / drought on worker sessions and step down difficulty (or detect floor timeout)
     RetargetResult evaluateDrought(
@@ -194,11 +180,6 @@ public:
 
     // 95% Confidence margin of error as a percentage (e.g. 8 means +/- 8%)
     double getConfidenceMarginPct(const VardiffSessionState& state) const;
-
-    // Probability that silence since last share is a random Poisson drought (0.0 to 1.0)
-    double getDroughtProbability(
-        const VardiffSessionState& state,
-        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const;
 
     // Hashrate estimate over lifetime of session
     double getSessionHashrate(

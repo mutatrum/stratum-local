@@ -396,20 +396,7 @@ void test_adaptive_ewma_statistics() {
     double margin = engine.getConfidenceMarginPct(session);
     assert(margin > 0.0);
 
-    // Drought probability decreases with elapsed silence
-    auto now = std::chrono::steady_clock::now();
-    double p_0s = engine.getDroughtProbability(session, now);
-    assert(std::abs(p_0s - 1.0) < 0.001);
-
-    // At 10s silence (lambda = 0.1 -> e^-1.0 ~ 0.368)
-    double p_10s = engine.getDroughtProbability(session, now + std::chrono::seconds(10));
-    assert(std::abs(p_10s - 0.3678) < 0.01);
-
-    // At 30s silence (lambda = 0.1 -> e^-3.0 ~ 0.0498)
-    double p_30s = engine.getDroughtProbability(session, now + std::chrono::seconds(30));
-    assert(std::abs(p_30s - 0.0498) < 0.01);
-
-    std::cout << "  [✓] Estimated hashrate, confidence margin, and drought probability verified" << std::endl;
+    std::cout << "  [✓] Estimated hashrate and confidence margin verified" << std::endl;
 }
 
 void test_micro_miner_pool_vardiff() {
@@ -597,44 +584,6 @@ void test_vardiff_drought_decay_lifeline() {
     }
 }
 
-void test_proxy_aggregator_vardiff() {
-    std::cout << "[TEST] Running test_proxy_aggregator_vardiff..." << std::endl;
-    stratum_local::VardiffEngine engine;
-    auto net_target = stratum_local::target_from_difficulty(100.0);
-
-    // Aggregator proxy registers with nominal_hashrate = 0
-    auto session = engine.initSession(10, 0, net_target);
-    assert(session.current_difficulty == 1.0);
-    assert(session.is_proxy == false);
-
-    auto t0 = std::chrono::steady_clock::now();
-
-    // Downstream miners submit shares with varying difficulties (e.g. 725, 832, 1024, 2048)
-    engine.recordProxyShare(session, 725.0, t0);
-    assert(session.is_proxy == true);
-    assert(session.total_shares_accepted == 1);
-    assert(session.total_difficulty_accepted == 725.0);
-    assert(session.current_difficulty == 1.0); // Proxy floor target remains unchanged
-
-    engine.recordProxyShare(session, 832.0, t0 + std::chrono::milliseconds(500));
-    engine.recordProxyShare(session, 1024.0, t0 + std::chrono::milliseconds(1000));
-    engine.recordProxyShare(session, 2048.0, t0 + std::chrono::milliseconds(1500));
-
-    assert(session.total_shares_accepted == 4);
-    assert(session.total_difficulty_accepted == 4629.0);
-    assert(session.current_difficulty == 1.0); // Never retargeted to high difficulty!
-
-    // Verify hashrate estimation from dsps
-    double est_rate = engine.getEstimatedHashrate(session);
-    assert(est_rate > 0.0);
-
-    // Verify proxy is exempt from drought timeouts
-    auto drought_res = engine.evaluateDrought(session, net_target, t0 + std::chrono::seconds(300));
-    assert(drought_res.action == stratum_local::RetargetAction::NONE);
-
-    std::cout << "  [✓] Proxy aggregator maintains floor difficulty and updates aggregate hashrate" << std::endl;
-}
-
 void test_flood_ceiling_for_declared_hashrate() {
     std::cout << "[TEST] Running test_flood_ceiling_for_declared_hashrate..." << std::endl;
     stratum_local::VardiffEngine engine;
@@ -811,7 +760,8 @@ void test_consecutive_step_ups_retain_earlier_targets() {
     assert(sess.active_targets.size() == 3);
 
     // An in-flight share referencing targetId=0 meeting initial_target (diff 1024) must STILL be accepted
-    assert(engine.checkShareTarget(sess, 0, initial_target, net_target));
+    assert(stratum_local::VardiffEngine::resolveShareTarget(sess, 0, initial_target, net_target).status ==
+           stratum_local::ShareTargetStatus::ACCEPTED);
 
     std::cout << "  [✓] Consecutive flood step-ups retain earlier unpurged targetIds" << std::endl;
 }
@@ -835,7 +785,6 @@ int main() {
     test_micro_miner_pool_vardiff();
     test_high_hashrate_pool_vardiff();
     test_vardiff_drought_decay_lifeline();
-    test_proxy_aggregator_vardiff();
     test_flood_ceiling_for_declared_hashrate();
     test_drought_recovers_to_declared_hashrate();
     test_vardiff_rapid_flood_damping_and_hashrate_stability();

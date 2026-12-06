@@ -128,12 +128,12 @@ void test_websocket_session_lifecycle() {
         auto flat_job = capnp::messageToFlatArray(job_msg);
         std::vector<uint8_t> job_buf(reinterpret_cast<const uint8_t*>(flat_job.asBytes().begin()), reinterpret_cast<const uint8_t*>(flat_job.asBytes().end()));
         
-        // Start broadcast (unbuffered pipe requires concurrent receive)
-        auto broadcast_promise = server.broadcastMiningJob(makeJobBuffer(job_buf));
+        // Queue and process broadcast
+        server.queueBroadcast(makeJobBuffer(job_buf));
+        server.processPendingBroadcasts();
 
         // Client receives broadcasted job
         auto msg = client_ws->receive(65536).wait(waitScope);
-        broadcast_promise.wait(waitScope);
 
         assert(msg.is<kj::Array<kj::byte>>());
         auto& bytes = msg.get<kj::Array<kj::byte>>();
@@ -295,7 +295,7 @@ void test_websocket_zero_hashrate_registration() {
     job.setHeight(840002);
     auto flat_job = capnp::messageToFlatArray(job_msg);
     std::vector<uint8_t> job_buf(reinterpret_cast<const uint8_t*>(flat_job.asBytes().begin()), reinterpret_cast<const uint8_t*>(flat_job.asBytes().end()));
-    server.broadcastMiningJob(makeJobBuffer(job_buf)).detach([](kj::Exception&&) {});
+    server.setCurrentJob(makeJobBuffer(job_buf));
 
     auto ws_pipe = kj::newWebSocketPipe();
 

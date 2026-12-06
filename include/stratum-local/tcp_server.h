@@ -173,9 +173,6 @@ public:
         double validated_diff{0.0};
     };
 
-    using ShareCallback = std::function<ShareResult(const stratum::capnp::SubmitShare::Reader& share, std::shared_ptr<ClientSession> session)>;
-    void setShareCallback(ShareCallback cb) { m_share_callback = std::move(cb); }
-
     using ValidatedShareCallback = std::function<ShareResult(const stratum::capnp::SubmitShare::Reader& share, std::shared_ptr<ClientSession> session, const ValidatedShare& validated)>;
     void setValidatedShareCallback(ValidatedShareCallback cb) { m_validated_share_callback = std::move(cb); }
 
@@ -246,7 +243,6 @@ private:
     JobBuffer m_current_job;
     std::vector<JobBuffer> m_pending_broadcasts;
     std::vector<std::pair<std::shared_ptr<ClientSession>, JobBuffer>> m_pending_frames; // per-session serialized frames
-    ShareCallback m_share_callback;
     ValidatedShareCallback m_validated_share_callback;
     AsyncShareCallback m_async_share_callback;
     RegisterCallback m_register_callback;

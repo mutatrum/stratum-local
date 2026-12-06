@@ -19,41 +19,7 @@
 namespace stratum_local {
 
 // ==============================================================================
-// 1. LEB128 (7-Bit Continuation Varint)
-// ==============================================================================
-
-size_t encode_varint7(uint64_t val, uint8_t *out) {
-    size_t len = 0;
-    while (val >= 0x80) {
-        out[len++] = static_cast<uint8_t>((val & 0x7f) | 0x80);
-        val >>= 7;
-    }
-    out[len++] = static_cast<uint8_t>(val & 0x7f);
-    return len;
-}
-
-bool decode_varint7(std::span<const uint8_t> in, uint64_t &val, size_t &consumed) {
-    val = 0;
-    size_t shift = 0;
-    for (size_t i = 0; i < in.size(); ++i) {
-        uint8_t b = in[i];
-        val |= (static_cast<uint64_t>(b & 0x7f)) << shift;
-        if (!(b & 0x80)) {
-            consumed = i + 1;
-            return true;
-        }
-        shift += 7;
-        if (shift >= 64) {
-            consumed = 0;
-            return false; // Integer overflow (> 64 bits)
-        }
-    }
-    consumed = 0;
-    return false; // Truncated buffer
-}
-
-// ==============================================================================
-// 2. Cryptographic Hashing
+// 1. Cryptographic Hashing
 // ==============================================================================
 
 std::string init_crypto() {

@@ -49,10 +49,6 @@ std::unordered_set<uint32_t> StratumValidator::upsertAndPruneJobs(
     return keep_ids;
 }
 
-void StratumValidator::upsertJob(const MiningJobData& job) {
-    (void)upsertAndPruneJobs(job);
-}
-
 void StratumValidator::clearJobs() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_active_jobs.clear();

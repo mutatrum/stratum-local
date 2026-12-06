@@ -1,6 +1,7 @@
 #include "stratum-local/config.h"
 #include "stratum-local/config_parser.h"
 #include "stratum-local/common.h"
+#include "stratum-local/compat/script_builder.h"
 #include "stratum-local/job.h"
 #include <cassert>
 #include <cstring>
@@ -8,6 +9,14 @@
 #include <fstream>
 #include <filesystem>
 #include <thread>
+
+namespace {
+std::string encode_test_address(const std::vector<uint8_t>& spk, const char* hrp, bool is_testnet) {
+    char out[MAX_ADDRESS_STRING_LEN] = {0};
+    scriptpubkey_to_address(spk.data(), spk.size(), out, sizeof(out), hrp, is_testnet);
+    return std::string(out);
+}
+} // namespace
 
 void test_address_decoding() {
     std::cout << "[TEST] Running test_address_decoding..." << std::endl;
@@ -19,31 +28,31 @@ void test_address_decoding() {
     assert(stratum_local::decode_bitcoin_address("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", spk, err));
     assert(spk.size() == 22);
     assert(spk[0] == 0x00 && spk[1] == 0x14); // OP_0 PUSH(20)
-    assert(stratum_local::encode_bitcoin_address(spk, "bc", false) == "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+    assert(encode_test_address(spk, "bc", false) == "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
 
     // 2. Bech32m P2TR Taproot (Mainnet)
     assert(stratum_local::decode_bitcoin_address("bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0", spk, err));
     assert(spk.size() == 34);
     assert(spk[0] == 0x51 && spk[1] == 0x20); // OP_1 PUSH(32)
-    assert(stratum_local::encode_bitcoin_address(spk, "bc", false) == "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0");
+    assert(encode_test_address(spk, "bc", false) == "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0");
 
     // 3. Base58Check P2PKH (Mainnet)
     assert(stratum_local::decode_bitcoin_address("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", spk, err));
     assert(spk.size() == 25);
     assert(spk[0] == 0x76 && spk[1] == 0xa9 && spk[2] == 0x14 && spk[23] == 0x88 && spk[24] == 0xac);
-    assert(stratum_local::encode_bitcoin_address(spk, "bc", false) == "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa");
+    assert(encode_test_address(spk, "bc", false) == "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa");
 
     // 4. Base58Check P2SH (Mainnet)
     assert(stratum_local::decode_bitcoin_address("3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy", spk, err));
     assert(spk.size() == 23);
     assert(spk[0] == 0xa9 && spk[1] == 0x14 && spk[22] == 0x87);
-    assert(stratum_local::encode_bitcoin_address(spk, "bc", false) == "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy");
+    assert(encode_test_address(spk, "bc", false) == "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy");
 
     // 5. Regtest Bech32 P2WPKH
     assert(stratum_local::decode_bitcoin_address("bcrt1qcqlva59wdfrywdr7t6n636uvt7cyxcl6sr9k4n", spk, err));
     assert(spk.size() == 22);
     assert(spk[0] == 0x00 && spk[1] == 0x14);
-    assert(stratum_local::encode_bitcoin_address(spk, "bcrt", true) == "bcrt1qcqlva59wdfrywdr7t6n636uvt7cyxcl6sr9k4n");
+    assert(encode_test_address(spk, "bcrt", true) == "bcrt1qcqlva59wdfrywdr7t6n636uvt7cyxcl6sr9k4n");
 
     // 6. Invalid addresses
     assert(!stratum_local::decode_bitcoin_address("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5md9", spk, err)); // bad checksum

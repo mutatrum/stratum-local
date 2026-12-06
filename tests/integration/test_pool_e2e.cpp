@@ -153,9 +153,9 @@ void test_pool_pplns_onchain_payouts_e2e() {
     uint16_t upstream_received_vout_count = 0;
     uint32_t upstream_received_need = 0;
     std::vector<uint8_t> upstream_received_extranonce;
-    node_server.setShareCallback([&](
+    node_server.setAsyncShareCallback([&](
         const stratum::capnp::SubmitShare::Reader& up_share,
-        std::shared_ptr<stratum_local::ClientSession>) -> stratum_local::StratumTcpServer::ShareResult {
+        std::shared_ptr<stratum_local::ClientSession>) -> kj::Promise<stratum_local::StratumTcpServer::ShareResult> {
         if (up_share.getJobId() == 2) {
             upstream_share_received = true;
             upstream_received_vout_count = up_share.getMinerVoutCount();
@@ -165,7 +165,8 @@ void test_pool_pplns_onchain_payouts_e2e() {
                 upstream_received_extranonce.assign(en.begin(), en.end());
             }
         }
-        return {stratum::capnp::ShareStatus::ACCEPTED, "", true, std::nullopt};
+        return stratum_local::StratumTcpServer::ShareResult{
+            stratum::capnp::ShareStatus::ACCEPTED, "", true, std::nullopt};
     });
     auto node_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", node_port).wait(waitScope);
     auto node_rx = node_addr->listen();
@@ -461,11 +462,12 @@ void test_pool_vardiff_e2e() {
     // node must push the session target that stands in for a pool difficulty.
     node_server.setInitialTargetForZeroNominal(true);
     bool node_received_low_diff_share = false;
-    node_server.setShareCallback([&](
+    node_server.setAsyncShareCallback([&](
         const stratum::capnp::SubmitShare::Reader&,
-        std::shared_ptr<stratum_local::ClientSession>) -> stratum_local::StratumTcpServer::ShareResult {
+        std::shared_ptr<stratum_local::ClientSession>) -> kj::Promise<stratum_local::StratumTcpServer::ShareResult> {
         node_received_low_diff_share = true;
-        return {stratum::capnp::ShareStatus::ACCEPTED, "", false, std::nullopt};
+        return stratum_local::StratumTcpServer::ShareResult{
+            stratum::capnp::ShareStatus::ACCEPTED, "", false, std::nullopt};
     });
     auto node_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", node_port).wait(waitScope);
     auto node_rx = node_addr->listen();
@@ -696,14 +698,16 @@ void test_pool_job_history_and_upstream_response_e2e() {
     node_server.setCurrentJob(makeJobBuffer(make_node_template_bytes(1, 312500000ULL, 0, 0x33, 4000, 0x207fffff)));
 
     uint32_t last_forwarded_job_id = 0;
-    node_server.setShareCallback([&](
+    node_server.setAsyncShareCallback([&](
         const stratum::capnp::SubmitShare::Reader& up_share,
-        std::shared_ptr<stratum_local::ClientSession>) -> stratum_local::StratumTcpServer::ShareResult {
+        std::shared_ptr<stratum_local::ClientSession>) -> kj::Promise<stratum_local::StratumTcpServer::ShareResult> {
         last_forwarded_job_id = up_share.getJobId();
         if (up_share.getJobId() == 2) {
-            return {stratum::capnp::ShareStatus::REJECTED, "duplicate-share", false, std::nullopt};
+            return stratum_local::StratumTcpServer::ShareResult{
+                stratum::capnp::ShareStatus::REJECTED, "duplicate-share", false, std::nullopt};
         }
-        return {stratum::capnp::ShareStatus::ACCEPTED, "", false, std::nullopt};
+        return stratum_local::StratumTcpServer::ShareResult{
+            stratum::capnp::ShareStatus::ACCEPTED, "", false, std::nullopt};
     });
 
     auto node_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", node_port).wait(waitScope);
@@ -993,7 +997,7 @@ void test_pool_full_block_payouts_e2e() {
         assert(pool->ledger().recordShareScript(spk, 10.0));
     }
 
-    validator->upsertJob(upstream_job);
+    validator->upsertAndPruneJobs(upstream_job);
     node_server.setCurrentJob(makeJobBuffer(stratum_local::serialize_mining_job(upstream_job)));
 
     pool->start().detach([](kj::Exception&&) {});

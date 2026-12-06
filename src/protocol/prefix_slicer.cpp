@@ -102,14 +102,6 @@ uint8_t PrefixSlicer::slot_encoded_length(uint32_t slot) {
     return 4;
 }
 
-uint8_t PrefixSlicer::prefix_length(uint8_t lead_byte) {
-    if ((lead_byte & 0x80) == 0x00) return 1;
-    if ((lead_byte & 0xC0) == 0x80) return 2;
-    if ((lead_byte & 0xE0) == 0xC0) return 3;
-    if ((lead_byte & 0xF0) == 0xE0) return 4;
-    return 0; // reserved
-}
-
 std::vector<uint8_t> PrefixSlicer::encode_slot(uint32_t slot) {
     std::vector<uint8_t> out;
     if (slot < 128) {
@@ -131,32 +123,6 @@ std::vector<uint8_t> PrefixSlicer::encode_slot(uint32_t slot) {
         out.push_back(static_cast<uint8_t>(s & 0xFF));
     }
     return out;
-}
-
-std::optional<uint32_t> PrefixSlicer::decode_slot(std::span<const uint8_t> bytes) {
-    if (bytes.empty()) return std::nullopt;
-    uint8_t lead = bytes[0];
-    if ((lead & 0x80) == 0x00) {
-        return static_cast<uint32_t>(lead);
-    } else if ((lead & 0xC0) == 0x80) {
-        if (bytes.size() < 2) return std::nullopt;
-        uint32_t s = (static_cast<uint32_t>(lead & 0x3F) << 8) | bytes[1];
-        return 128 + s;
-    } else if ((lead & 0xE0) == 0xC0) {
-        if (bytes.size() < 3) return std::nullopt;
-        uint32_t s = (static_cast<uint32_t>(lead & 0x1F) << 16) |
-                     (static_cast<uint32_t>(bytes[1]) << 8) |
-                     bytes[2];
-        return 16512 + s;
-    } else if ((lead & 0xF0) == 0xE0) {
-        if (bytes.size() < 4) return std::nullopt;
-        uint32_t s = (static_cast<uint32_t>(lead & 0x0F) << 24) |
-                     (static_cast<uint32_t>(bytes[1]) << 16) |
-                     (static_cast<uint32_t>(bytes[2]) << 8) |
-                     bytes[3];
-        return 2113664 + s;
-    }
-    return std::nullopt;
 }
 
 std::optional<SubAllocation> PrefixSlicer::allocate(

@@ -244,21 +244,21 @@ void test_tag_server_managed_payouts_e2e() {
 
     const uint64_t total_sats = 312500000ULL;
     auto up_job = make_upstream_job_data(1, total_sats, total_sats, 4000); // unallocatedSats = 0
-    validator->upsertJob(up_job);
+    validator->upsertAndPruneJobs(up_job);
     node_server.setCurrentJob(makeJobBuffer(stratum_local::serialize_mining_job(up_job)));
 
     bool upstream_accepted = false;
     uint16_t upstream_vout_count = 0;
-    node_server.setShareCallback([&](
+    node_server.setAsyncShareCallback([&](
         const stratum::capnp::SubmitShare::Reader& share,
-        std::shared_ptr<stratum_local::ClientSession> sess) -> stratum_local::StratumTcpServer::ShareResult {
+        std::shared_ptr<stratum_local::ClientSession> sess) -> kj::Promise<stratum_local::StratumTcpServer::ShareResult> {
         auto vres = validator->validateShare(
             share, sess->session_extranonce, easy_target, &sess->vardiff_state, node_vardiff, 0, sess.get());
         if (vres.status == stratum::capnp::ShareStatus::ACCEPTED) {
             upstream_accepted = true;
             upstream_vout_count = share.getMinerVoutCount();
         }
-        return {vres.status, vres.reason, false, std::nullopt};
+        return stratum_local::StratumTcpServer::ShareResult{vres.status, vres.reason, false, std::nullopt};
     });
 
     auto node_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", node_port).wait(waitScope);
@@ -353,20 +353,20 @@ void test_tag_dynamic_file_and_miner_vouts_e2e() {
 
     const uint64_t total_sats = 312500000ULL;
     auto up_job = make_upstream_job_data(10, total_sats, 0, 4000); // 100% unallocated for miner
-    validator->upsertJob(up_job);
+    validator->upsertAndPruneJobs(up_job);
     node_server.setCurrentJob(makeJobBuffer(stratum_local::serialize_mining_job(up_job)));
 
     int upstream_accepted_count = 0;
-    node_server.setShareCallback([&](
+    node_server.setAsyncShareCallback([&](
         const stratum::capnp::SubmitShare::Reader& share,
-        std::shared_ptr<stratum_local::ClientSession> sess) -> stratum_local::StratumTcpServer::ShareResult {
+        std::shared_ptr<stratum_local::ClientSession> sess) -> kj::Promise<stratum_local::StratumTcpServer::ShareResult> {
         auto vres = validator->validateShare(
             share, sess->session_extranonce, easy_target, &sess->vardiff_state, node_vardiff, 0, sess.get());
         if (vres.status == stratum::capnp::ShareStatus::ACCEPTED) {
             assert(share.getMinerVoutCount() == 2); // 1 miner payout + 1 OP_RETURN
             upstream_accepted_count++;
         }
-        return {vres.status, vres.reason, false, std::nullopt};
+        return stratum_local::StratumTcpServer::ShareResult{vres.status, vres.reason, false, std::nullopt};
     });
 
     auto node_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", node_port).wait(waitScope);

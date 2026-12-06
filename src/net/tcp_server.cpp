@@ -702,11 +702,6 @@ kj::Promise<void> StratumServer::handleSubmitShare(
                     if (result.validated_diff == 0.0) {
                         result.validated_diff = val.target_diff;
                     }
-                } else if (m_share_callback) {
-                    result = m_share_callback(share, session);
-                    if (result.validated_diff == 0.0) {
-                        result.validated_diff = val.target_diff;
-                    }
                 } else {
                     result = {val.status, val.reason, val.meets_network, std::nullopt, val.target_diff};
                 }
@@ -721,9 +716,6 @@ kj::Promise<void> StratumServer::handleSubmitShare(
             }
         }
     } else {
-        if (m_share_callback) {
-            result = m_share_callback(share, session);
-        }
         apply_vardiff(result);
     }
 

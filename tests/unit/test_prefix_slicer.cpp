@@ -4,56 +4,92 @@
 
 using namespace stratum_local;
 
+namespace {
+uint8_t decode_prefix_length(uint8_t lead_byte) {
+    if ((lead_byte & 0x80) == 0x00) return 1;
+    if ((lead_byte & 0xC0) == 0x80) return 2;
+    if ((lead_byte & 0xE0) == 0xC0) return 3;
+    if ((lead_byte & 0xF0) == 0xE0) return 4;
+    return 0;
+}
+
+std::optional<uint32_t> decode_slot_prefix(std::span<const uint8_t> bytes) {
+    if (bytes.empty()) return std::nullopt;
+    uint8_t lead = bytes[0];
+    if ((lead & 0x80) == 0x00) {
+        return static_cast<uint32_t>(lead);
+    } else if ((lead & 0xC0) == 0x80) {
+        if (bytes.size() < 2) return std::nullopt;
+        uint32_t s = (static_cast<uint32_t>(lead & 0x3F) << 8) | bytes[1];
+        return 128 + s;
+    } else if ((lead & 0xE0) == 0xC0) {
+        if (bytes.size() < 3) return std::nullopt;
+        uint32_t s = (static_cast<uint32_t>(lead & 0x1F) << 16) |
+                     (static_cast<uint32_t>(bytes[1]) << 8) |
+                     bytes[2];
+        return 16512 + s;
+    } else if ((lead & 0xF0) == 0xE0) {
+        if (bytes.size() < 4) return std::nullopt;
+        uint32_t s = (static_cast<uint32_t>(lead & 0x0F) << 24) |
+                     (static_cast<uint32_t>(bytes[1]) << 16) |
+                     (static_cast<uint32_t>(bytes[2]) << 8) |
+                     bytes[3];
+        return 2113664 + s;
+    }
+    return std::nullopt;
+}
+} // namespace
+
 static void test_high_bit_slot_encode_decode() {
     // Tier 0: 0..127 (1 byte)
     auto e0 = PrefixSlicer::encode_slot(0);
     assert(e0.size() == 1);
     assert(e0[0] == 0x00);
-    assert(PrefixSlicer::prefix_length(e0[0]) == 1);
-    assert(PrefixSlicer::decode_slot(e0) == 0);
+    assert(decode_prefix_length(e0[0]) == 1);
+    assert(decode_slot_prefix(e0) == 0);
 
     auto e127 = PrefixSlicer::encode_slot(127);
     assert(e127.size() == 1);
     assert(e127[0] == 0x7F);
-    assert(PrefixSlicer::prefix_length(e127[0]) == 1);
-    assert(PrefixSlicer::decode_slot(e127) == 127);
+    assert(decode_prefix_length(e127[0]) == 1);
+    assert(decode_slot_prefix(e127) == 127);
 
     // Tier 1: 128..16511 (2 bytes)
     auto e128 = PrefixSlicer::encode_slot(128);
     assert(e128.size() == 2);
     assert(e128[0] == 0x80 && e128[1] == 0x00);
-    assert(PrefixSlicer::prefix_length(e128[0]) == 2);
-    assert(PrefixSlicer::decode_slot(e128) == 128);
+    assert(decode_prefix_length(e128[0]) == 2);
+    assert(decode_slot_prefix(e128) == 128);
 
     auto e16511 = PrefixSlicer::encode_slot(16511);
     assert(e16511.size() == 2);
     assert(e16511[0] == 0xBF && e16511[1] == 0xFF);
-    assert(PrefixSlicer::prefix_length(e16511[0]) == 2);
-    assert(PrefixSlicer::decode_slot(e16511) == 16511);
+    assert(decode_prefix_length(e16511[0]) == 2);
+    assert(decode_slot_prefix(e16511) == 16511);
 
     // Tier 2: 16512..2113663 (3 bytes)
     auto e16512 = PrefixSlicer::encode_slot(16512);
     assert(e16512.size() == 3);
     assert(e16512[0] == 0xC0 && e16512[1] == 0x00 && e16512[2] == 0x00);
-    assert(PrefixSlicer::prefix_length(e16512[0]) == 3);
-    assert(PrefixSlicer::decode_slot(e16512) == 16512);
+    assert(decode_prefix_length(e16512[0]) == 3);
+    assert(decode_slot_prefix(e16512) == 16512);
 
     auto e2113663 = PrefixSlicer::encode_slot(2113663);
     assert(e2113663.size() == 3);
     assert(e2113663[0] == 0xDF && e2113663[1] == 0xFF && e2113663[2] == 0xFF);
-    assert(PrefixSlicer::prefix_length(e2113663[0]) == 3);
-    assert(PrefixSlicer::decode_slot(e2113663) == 2113663);
+    assert(decode_prefix_length(e2113663[0]) == 3);
+    assert(decode_slot_prefix(e2113663) == 2113663);
 
     // Tier 3: 2113664..270549119 (4 bytes)
     auto e2113664 = PrefixSlicer::encode_slot(2113664);
     assert(e2113664.size() == 4);
     assert(e2113664[0] == 0xE0 && e2113664[1] == 0x00 && e2113664[2] == 0x00 && e2113664[3] == 0x00);
-    assert(PrefixSlicer::prefix_length(e2113664[0]) == 4);
-    assert(PrefixSlicer::decode_slot(e2113664) == 2113664);
+    assert(decode_prefix_length(e2113664[0]) == 4);
+    assert(decode_slot_prefix(e2113664) == 2113664);
 
     // Verify invalid lead byte
-    assert(PrefixSlicer::prefix_length(0xF0) == 0);
-    assert(PrefixSlicer::prefix_length(0xFF) == 0);
+    assert(decode_prefix_length(0xF0) == 0);
+    assert(decode_prefix_length(0xFF) == 0);
 }
 
 static void test_variable_high_bit_slicer() {
@@ -95,7 +131,6 @@ static void test_variable_high_bit_slicer() {
 static void test_byte_slicer_allocation_and_recycling() {
     PrefixSlicer slicer({}, 4, 1, 1, std::chrono::seconds{0});
     assert(slicer.base_session_extranonce().empty());
-    assert(slicer.base_extranonce1().empty());
     assert(slicer.base_extranonce2_len() == 4);
     assert(slicer.active_count() == 0);
 
@@ -128,7 +163,6 @@ static void test_byte_slicer_with_base_prefix() {
     std::vector<uint8_t> base = {0xAA, 0xBB};
     PrefixSlicer slicer(base, 4, 2, 1);
     assert(slicer.base_session_extranonce() == base);
-    assert(slicer.base_extranonce1() == base);
     assert(slicer.base_extranonce2_len() == 4);
 
     auto a0 = slicer.allocate();
@@ -181,17 +215,6 @@ static void test_byte_slicer_budget_exhaustion() {
     auto a1 = slicer.allocate();
     assert(a1.has_value());
     assert(a1->extranonce2_len == 1);
-}
-
-static void test_byte_combine() {
-    std::vector<uint8_t> outer = {0x01, 0x02};
-    std::vector<uint8_t> inner = {0x03, 0x04};
-    auto res = PrefixSlicer::combine(outer, inner);
-    std::vector<uint8_t> expected = {0x01, 0x02, 0x03, 0x04};
-    assert(res == expected);
-
-    assert(PrefixSlicer::combine({}, inner) == inner);
-    assert(PrefixSlicer::combine(outer, {}) == outer);
 }
 
 static void test_bitmap_multi_word_allocation_and_recycling() {
@@ -342,7 +365,6 @@ int main() {
     test_byte_slicer_with_base_prefix();
     test_byte_slicer_multi_byte_slots();
     test_byte_slicer_budget_exhaustion();
-    test_byte_combine();
     test_bitmap_multi_word_allocation_and_recycling();
     test_prefix_quarantine_lifecycle();
     test_update_budget_preserves_active_and_quarantined_slots();

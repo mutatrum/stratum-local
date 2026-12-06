@@ -203,7 +203,6 @@ struct ObserverConfig {
 // ==============================================================================
 
 bool decode_bitcoin_address(const std::string& addr, std::vector<uint8_t>& script_pubkey, std::string& err_msg);
-std::string encode_bitcoin_address(const std::vector<uint8_t>& script_pubkey, const std::string& hrp = "bc", bool is_testnet = false);
 bool parse_payout_rule(const std::string& spec, PayoutRule& rule, std::string& err_msg);
 bool calculate_server_payouts(
     uint64_t total_block_reward,
