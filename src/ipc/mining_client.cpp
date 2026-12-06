@@ -536,17 +536,8 @@ MiningJobData MiningClient::extractJobData(ipc::capnp::messages::BlockTemplate::
         job.total_sats = job.unallocated_sats + initial_required_sats;
 
         // Decode BIP 34 height from scriptSigHead before appending push-wrapper
-        if (!job.script_sig_head.empty()) {
-            size_t len = job.script_sig_head[0];
-            if (len >= 1 && len <= 4 && job.script_sig_head.size() >= 1 + len) {
-                uint32_t h = 0;
-                for (size_t i = 0; i < len; ++i) {
-                    h |= static_cast<uint32_t>(job.script_sig_head[1 + i]) << (8 * i);
-                }
-                job.height = h;
-            } else if (len >= 0x51 && len <= 0x60) {
-                job.height = static_cast<uint32_t>(len - 0x50);
-            }
+        if (auto h = stratum_local::decode_bip34_height(job.script_sig_head)) {
+            job.height = *h;
         }
 
         // Append "SL\xff" (OP_3 + OP_PUSHDATA1 255) so Bitcoin's legacy coinbase

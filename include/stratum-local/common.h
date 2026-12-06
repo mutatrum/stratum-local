@@ -503,6 +503,14 @@ private:
 std::vector<uint8_t> encode_bip34_height(uint32_t height);
 
 /**
+ * Decodes the leading BIP 34 block height push from a coinbase scriptSig.
+ * Supports OP_0, OP_1..OP_16, and non-negative 1..5 byte CScriptNum pushes.
+ * Returns std::nullopt if the prefix is empty, truncated, negative, or not a
+ * valid 32-bit BIP 34 height push.
+ */
+std::optional<uint32_t> decode_bip34_height(std::span<const uint8_t> script_sig);
+
+/**
  * Verifies that a calculated 32-byte header hash meets the target boundary:
  * (hash <= target, both evaluated as 256-bit little-endian integers).
  */

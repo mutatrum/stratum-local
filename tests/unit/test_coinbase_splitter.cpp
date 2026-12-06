@@ -101,6 +101,7 @@ static void test_parse_mode_b() {
     assert(parsed_job.coinbase_version == 2);
     assert(parsed_job.coinbase_sequence == 0xFFFFFFFE);
     assert(parsed_job.coinbase_lock_time == 750000);
+    assert(parsed_job.height == 749936); // 0x0b7170 from BIP 34 push 03 70 71 0b
     assert(parsed_job.template_vout_count == 1);
     assert(parsed_job.template_vouts == original.template_vouts);
     assert(parsed_job.total_sats == 100000000ULL);
@@ -257,12 +258,82 @@ static void test_parse_mode_b_scriptsig_bounds() {
     }
 }
 
+static void test_bip34_height_decoding() {
+    // Round-trip encode_bip34_height -> decode_bip34_height across byte boundaries
+    const uint32_t heights[] = {
+        0, 1, 16, 17, 127, 128, 32767, 32768, 500000, 840000,
+        0x007fffffU, 0x00800000U, 0x7fffffffU, 0x80000000U, 0xffffffffU
+    };
+    for (uint32_t h : heights) {
+        auto encoded = encode_bip34_height(h);
+        encoded.push_back(0x2f); // trailing pool graffiti byte '/'
+        auto decoded = decode_bip34_height(encoded);
+        assert(decoded.has_value());
+        assert(*decoded == h);
+    }
+
+    // Minimal script opcodes OP_0 and OP_1..OP_16
+    {
+        const uint8_t op0[] = {0x00, 0x42};
+        assert(decode_bip34_height(op0) == std::optional<uint32_t>(0));
+        for (uint32_t h = 1; h <= 16; ++h) {
+            const uint8_t op[] = {static_cast<uint8_t>(0x50 + h), 0x42};
+            assert(decode_bip34_height(op) == std::optional<uint32_t>(h));
+        }
+    }
+
+    // Invalid / non-BIP34 prefixes return nullopt
+    assert(!decode_bip34_height({}).has_value());
+    {
+        const uint8_t truncated[] = {0x03, 0x70, 0x71};
+        assert(!decode_bip34_height(truncated).has_value());
+    }
+    {
+        const uint8_t neg1[] = {0x01, 0x81};
+        const uint8_t neg3[] = {0x03, 0x00, 0x00, 0x80};
+        assert(!decode_bip34_height(neg1).has_value());
+        assert(!decode_bip34_height(neg3).has_value());
+    }
+    {
+        const uint8_t overflow5[] = {0x05, 0x00, 0x00, 0x00, 0x00, 0x01};
+        const uint8_t pushdata1[] = {0x4c, 0x01, 0x01};
+        const uint8_t len6[] = {0x06, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00};
+        assert(!decode_bip34_height(overflow5).has_value());
+        assert(!decode_bip34_height(pushdata1).has_value());
+        assert(!decode_bip34_height(len6).has_value());
+    }
+
+    // Empty coinb1 script prefix must not decode extranonce1 bytes as BIP 34 height
+    {
+        MiningJobData original;
+        original.coinbase_version = 2;
+        original.coinbase_sequence = 0xFFFFFFFE;
+        original.coinbase_lock_time = 0;
+        original.script_sig_head.clear();
+        original.template_vouts = {
+            0x00, 0xe1, 0xf5, 0x05, 0x00, 0x00, 0x00, 0x00,
+            0x01, 0x51
+        };
+        original.template_vout_count = 1;
+
+        const uint8_t pool_en1[4] = {0x01, 0x42, 0x00, 0x00};
+        Sv1CoinbaseSplit split;
+        assert(CoinbaseSplitter::split_job_to_coinb(original, 4, 4, split));
+
+        MiningJobData parsed;
+        parsed.height = 999999; // ensure stale value is cleared
+        assert(CoinbaseSplitter::parse_coinb_to_job(split.coinb1, split.coinb2, pool_en1, 4, parsed));
+        assert(parsed.height == 0);
+    }
+}
+
 int main() {
     std::cout << "Running CoinbaseSplitter and SV1 translation tests..." << std::endl;
     test_split_and_assemble_mode_a();
     test_split_and_assemble_with_miner_graffiti();
     test_parse_mode_b();
     test_parse_mode_b_scriptsig_bounds();
+    test_bip34_height_decoding();
     test_diff_target_conversions();
     test_prevhash_endian_swap();
     std::cout << "All CoinbaseSplitter tests passed successfully!" << std::endl;

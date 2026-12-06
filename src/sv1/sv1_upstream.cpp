@@ -496,6 +496,7 @@ void Sv1UpstreamBridge::processPoolLine(std::string line) {
 
             SL_LOG_INFO("[JOB] Broadcasting: id=" << job.job_id
                         << " pool_id=" << notify.job_id
+                        << " height=" << job.height
                         << " clean=" << (notify.clean_jobs ? "true" : "false"));
 
             // A reconnect resets the pool difficulty to its default, so repeat the
