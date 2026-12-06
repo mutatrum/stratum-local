@@ -925,26 +925,6 @@ bool validate_miner_vouts(
     return true;
 }
 
-std::vector<uint8_t> encode_bip34_height(uint32_t height) {
-    std::vector<uint8_t> height_bytes;
-    uint32_t temp = height;
-    while (temp > 0) {
-        height_bytes.push_back(static_cast<uint8_t>(temp & 0xff));
-        temp >>= 8;
-    }
-
-    if (height_bytes.empty()) {
-        height_bytes.push_back(0x00);
-    } else if (height_bytes.back() & 0x80) {
-        height_bytes.push_back(0x00);
-    }
-
-    std::vector<uint8_t> result;
-    result.push_back(static_cast<uint8_t>(height_bytes.size()));
-    result.insert(result.end(), height_bytes.begin(), height_bytes.end());
-    return result;
-}
-
 std::optional<uint32_t> decode_bip34_height(std::span<const uint8_t> script_sig) {
     if (script_sig.empty()) {
         return std::nullopt;

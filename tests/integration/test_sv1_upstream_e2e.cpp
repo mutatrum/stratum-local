@@ -1,3 +1,4 @@
+#include "test_helpers.h"
 #include "stratum-local/sv1/sv1_downstream.h"
 #include "stratum-local/sv1/sv1_upstream.h"
 #include "stratum-local/sv1/sv1_protocol.h"

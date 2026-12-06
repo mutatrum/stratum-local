@@ -1,3 +1,4 @@
+#include "test_helpers.h"
 #include "stratum-local/config.h"
 #include "stratum-local/config_parser.h"
 #include "stratum-local/common.h"

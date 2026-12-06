@@ -496,13 +496,6 @@ private:
 };
 
 /**
- * Serializes a block height according to BIP 34 standard script format:
- * [op_push length] [little-endian height bytes]
- * (e.g. height 1 -> 0x01 0x01; height 500000 -> 0x03 0x20 0xa1 0x07)
- */
-std::vector<uint8_t> encode_bip34_height(uint32_t height);
-
-/**
  * Decodes the leading BIP 34 block height push from a coinbase scriptSig.
  * Supports OP_0, OP_1..OP_16, and non-negative 1..5 byte CScriptNum pushes.
  * Returns std::nullopt if the prefix is empty, truncated, negative, or not a

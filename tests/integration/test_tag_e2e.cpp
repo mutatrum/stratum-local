@@ -1,3 +1,4 @@
+#include "test_helpers.h"
 #include "stratum-local/tag/stratum_tag.h"
 #include "stratum-local/tcp_server.h"
 #include "stratum-local/validator.h"

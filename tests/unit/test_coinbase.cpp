@@ -1,3 +1,4 @@
+#include "test_helpers.h"
 #include "stratum-local/common.h"
 
 #include <iostream>

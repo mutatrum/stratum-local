@@ -1,3 +1,4 @@
+#include "test_helpers.h"
 #include "stratum-local/ipc/mining_client.h"
 #include "stratum-local/common.h"
 

@@ -1,3 +1,4 @@
+#include "test_helpers.h"
 #include "stratum-local/sv1/coinbase_splitter.h"
 #include "stratum-local/common.h"
 #include "stratum-local/vardiff.h"
@@ -272,7 +273,7 @@ static void test_bip34_height_decoding() {
         assert(*decoded == h);
     }
 
-    // Minimal script opcodes OP_0 and OP_1..OP_16
+    // Minimal script opcodes OP_0 and OP_1..OP_16, plus non-minimal 1-byte pushes
     {
         const uint8_t op0[] = {0x00, 0x42};
         assert(decode_bip34_height(op0) == std::optional<uint32_t>(0));
@@ -280,6 +281,12 @@ static void test_bip34_height_decoding() {
             const uint8_t op[] = {static_cast<uint8_t>(0x50 + h), 0x42};
             assert(decode_bip34_height(op) == std::optional<uint32_t>(h));
         }
+        const uint8_t nonmin0[] = {0x01, 0x00};
+        const uint8_t nonmin1[] = {0x01, 0x01};
+        const uint8_t nonmin16[] = {0x01, 0x10};
+        assert(decode_bip34_height(nonmin0) == std::optional<uint32_t>(0));
+        assert(decode_bip34_height(nonmin1) == std::optional<uint32_t>(1));
+        assert(decode_bip34_height(nonmin16) == std::optional<uint32_t>(16));
     }
 
     // Invalid / non-BIP34 prefixes return nullopt
