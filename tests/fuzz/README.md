@@ -49,13 +49,18 @@ ctest --test-dir build-fuzz -R '^fuzz_smoke_' --output-on-failure -j4
 
 ## Running Coverage-Guided Fuzzing
 
-Checked-in seed corpora live under `tests/fuzz/corpus/<target>/` (valid serialized Cap'n Proto frames, JSON messages, SV1 lines, Bitcoin addresses, and URIs). Pass a writable working corpus directory first and the checked-in seed directory second; `libFuzzer` only writes newly discovered inputs to the first directory and treats the seed directory as read-only:
+Seed corpora come from two places:
+
+* **Build-time generated wire & JSON seeds (`build-fuzz/tests/fuzz/generated_seeds/`):** `fuzz_extract_seeds` automatically extracts every `### Full Wire Hex` vector from [`spec/bip-stratum-local/test-vectors.md`](../../spec/bip-stratum-local/test-vectors.md) into binary seeds for `fuzz_wire_validator` and `JsonTranscoder`-encoded JSON seeds for `fuzz_json_codec`. No binary `.bin` blobs are checked into git, and seeds stay automatically in sync with protocol changes.
+* **Checked-in plain-text seeds (`tests/fuzz/corpus/<target>/`):** SV1 JSON-RPC lines (`fuzz_sv1_protocol`), Bitcoin addresses and URIs (`fuzz_address_endpoint`), raw hex (`fuzz_json_codec`), plus any future minimized regression crashers.
+
+Pass a writable working corpus directory first and the seed directories after it; `libFuzzer` only writes newly discovered inputs to the first directory and treats the seed directories as read-only:
 
 ```bash
 mkdir -p corpus/wire
 ./build-fuzz/tests/fuzz/fuzz_wire_validator \
   corpus/wire \
-  tests/fuzz/corpus/fuzz_wire_validator \
+  build-fuzz/tests/fuzz/generated_seeds/fuzz_wire_validator \
   -max_total_time=60 \
   -max_len=4096
 ```
@@ -67,11 +72,11 @@ Useful `libFuzzer` options:
 * **Corpus minimization:** compact a large corpus down to the minimal set of inputs that preserve coverage:
   ```bash
   mkdir -p corpus/wire-min
-  ./build-fuzz/tests/fuzz/fuzz_wire_validator -merge=1 corpus/wire-min corpus/wire tests/fuzz/corpus/fuzz_wire_validator
+  ./build-fuzz/tests/fuzz/fuzz_wire_validator -merge=1 corpus/wire-min corpus/wire build-fuzz/tests/fuzz/generated_seeds/fuzz_wire_validator
   ```
-* **Deterministic regression check:** replay only the checked-in seed corpus with no mutation (`-runs=0`):
+* **Deterministic regression check:** replay only the seed corpus with no mutation (`-runs=0`):
   ```bash
-  ./build-fuzz/tests/fuzz/fuzz_wire_validator tests/fuzz/corpus/fuzz_wire_validator -runs=0
+  ./build-fuzz/tests/fuzz/fuzz_wire_validator build-fuzz/tests/fuzz/generated_seeds/fuzz_wire_validator -runs=0
   ```
 
 ---

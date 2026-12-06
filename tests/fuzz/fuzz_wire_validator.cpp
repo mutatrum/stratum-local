@@ -14,8 +14,9 @@
 namespace {
 
 stratum_local::MiningJobData make_reference_job() {
+    // Matches the MiningJob / SubmitShare vectors in spec/bip-stratum-local/test-vectors.md
     stratum_local::MiningJobData job;
-    job.job_id = 1;
+    job.job_id = 101;
     job.version_rolling_mask = 0x1fffffe0;
     job.coinbase_version = 2;
     job.coinbase_sequence = 0xFFFFFFFF;
@@ -23,12 +24,12 @@ stratum_local::MiningJobData make_reference_job() {
     job.version = 0x20000000;
     job.nbits = 0x207fffff;
     job.ntime = 1700000000;
-    job.height = 800000;
+    job.height = 840000;
     job.tx_count = 1;
-    job.total_sats = 312500000;
-    job.unallocated_sats = 312500000;
-    job.script_sig_head = {0x03, 0x00, 0x35, 0x0c};
-    job.script_sig_tail = {0x00};
+    job.total_sats = 362500000;
+    job.unallocated_sats = 362500000;
+    job.script_sig_head = {0x03, 0x20, 0xa1, 0x07, 0x53, 0x4c, 0xff};
+    job.script_sig_tail = {};
     // Minimal OP_RETURN witness commitment output (0 sats, 2-byte script: OP_RETURN OP_0)
     job.template_vouts = {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -37,7 +38,7 @@ stratum_local::MiningJobData make_reference_job() {
     job.template_vout_count = 1;
     job.graffiti_budget = 32;
     job.script_sig_len = 0;
-    job.coinbase_weight_budget = 4000;
+    job.coinbase_weight_budget = 8000;
     return job;
 }
 
@@ -82,7 +83,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 }
             } else if (msg.isSubmitShare()) {
                 static const stratum_local::MiningJobData ref_job = make_reference_job();
-                static const std::array<uint8_t, 2> session_en = {0xAA, 0x55};
+                static const std::array<uint8_t, 4> session_en = {0x01, 0x02, 0x03, 0x04};
                 stratum_local::CoreShareValidationOptions core_opts;
                 core_opts.allow_unallocated = true;
                 core_opts.allow_non_standard_payouts = false;

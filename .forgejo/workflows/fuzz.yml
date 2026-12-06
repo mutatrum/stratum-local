@@ -78,9 +78,16 @@ jobs:
               for target in "${TARGETS[@]}"; do
                 echo "=== Fuzzing ${target} for ${FUZZ_DURATION}s (${FUZZ_WORKERS} workers) ==="
                 mkdir -p "/tmp/corpus/${target}"
+                SEED_DIRS=()
+                if [ -d "/tmp/build-fuzz/tests/fuzz/generated_seeds/${target}" ]; then
+                  SEED_DIRS+=("/tmp/build-fuzz/tests/fuzz/generated_seeds/${target}")
+                fi
+                if [ -d "/workspace/tests/fuzz/corpus/${target}" ]; then
+                  SEED_DIRS+=("/workspace/tests/fuzz/corpus/${target}")
+                fi
                 "/tmp/build-fuzz/tests/fuzz/${target}" \
                   "/tmp/corpus/${target}" \
-                  "/workspace/tests/fuzz/corpus/${target}" \
+                  "${SEED_DIRS[@]}" \
                   -max_total_time="${FUZZ_DURATION}" \
                   -max_len=4096 \
                   -jobs="${FUZZ_WORKERS}" \
