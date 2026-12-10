@@ -75,7 +75,7 @@ Options specified under `[common]` apply as defaults across all companion servic
 | `timeout` | `--timeout <sec>` | Uint32 | `180` | Downstream client/miner inactivity timeout in seconds. |
 | `upstream_timeout` | `--upstream-timeout <sec>` | Uint32 | `90` | Upstream read-silence watchdog timeout in seconds for upstream-connecting components (`0` disables). |
 | `identity` | `--identity <str>` | String | *(service default)* | Logical node, pool, or proxy name (populates downstream `serverIdentity` and upstream `userIdentity`; e.g. `sl-server`, `home-node`). Aliases: `server_identity`, `--server-identity`. |
-| `server_agent` | `--server-agent <str>` | String | *(service banner)* | Custom server software banner string (e.g. `sl-server/0.2.0`). |
+| `server_agent` | `--server-agent <str>` | String | *(service banner)* | Custom server software banner string (e.g. `sl-server/0.3.0`). |
 | `user_agent` | `--user-agent <str>` | String | *(service banner)* | Custom upstream client User-Agent string. |
 | `graffiti` | `--graffiti <text>` | String | *(none)* | Custom coinbase graffiti tag for open templates (`scriptSigLen == 0`, max `98` bytes). |
 | `loglevel` | `--loglevel <level>` | String | `info` | Logging verbosity (`trace`, `debug`, `info`, `warn`, `error`, `off`). |
@@ -130,7 +130,7 @@ or `nominal=dynamic`. The SV1 listener reports the same core fields from
 Upstream registration reports both the configured peer and the identity returned by it:
 
 ```text
-[UPSTREAM] Registered: peer=tcp://127.0.0.1:3332 identity=sl-server agent=sl-server/0.2.0 magic=0xd9b4bef9 extranonce=01
+[UPSTREAM] Registered: peer=tcp://127.0.0.1:3332 identity=sl-server agent=sl-server/0.3.0 magic=0xd9b4bef9 extranonce=01
 ```
 
 ---

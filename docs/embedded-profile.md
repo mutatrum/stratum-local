@@ -86,3 +86,15 @@ An embedded decoder traverses unpacked structs using standard Cap'n Proto pointe
 * **Pointer Section:** References to variable-length elements (`scriptSigHead`, `templateGraffiti`, `scriptSigTail`, `templateVouts`, `merklePath`, `prevHash`) reside in the pointer section immediately following the data words (`ptr_base = struct_word + D`). A struct pointer at word index `W` targeting offset `A` resolves to `target_word = W + 1 + A`.
 * **Blob Data Lengths:** For 1-byte element list pointers (`Data`), bits 35..63 indicate the byte length `N`, enabling instant wire-level validation (such as asserting `N = 32` for `prevHash` or `N % 32 == 0` for `merklePath`) before dereferencing payload bytes.
 
+---
+
+## 4. Reference Embedded Libraries & Firmware
+
+* **Rust (`#![no_std]`):** [`stratum-local-rs`](https://git.mutatrum.com/mutatrum/stratum-local-rs) implements this profile with zero heap allocation (`#![forbid(unsafe_code)]`), including a cancellation-safe static `FrameBuffer<N>` (`embedded-io-async`), streaming coinbase hashing, and generic `digest::Digest` support for hardware SHA-256 accelerators.
+* **Firmware Implementations:**
+  * [`ESP-Miner` (`stratum-local` branch)](https://github.com/mutatrum/ESP-Miner/tree/stratum-local) ([upstream PR #2165](https://github.com/bitaxeorg/ESP-Miner/pull/2165), C / ESP-IDF for Bitaxe)
+  * [`esp-miner-rs`](https://github.com/bitaxeorg/esp-miner-rs) (Rust for Bitaxe, using `stratum-local-rs`)
+  * [`NerdMiner_v2` (`stratum-local` branch)](https://github.com/Dolu89/NerdMiner_v2/tree/stratum-local) (C++ / PlatformIO for ESP32 boards)
+  * [`libslclient` (in `sl-signet-lab`)](https://github.com/Dolu89/sl-signet-lab) (portable C++17 client library tested against the BIP wire vectors)
+
+

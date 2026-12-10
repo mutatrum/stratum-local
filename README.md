@@ -40,10 +40,19 @@ Building this repository (`cmake --build build`) produces the following componen
 | **`sld`** | [`src/sld/`](src/sld/README.md) | Unified Topology Daemon | Optional single-process daemon that hosts any combination of the components above (`[server.*]`, `[router.*]`, `[pool.*]`, `[tag.*]`, `[observer.*]`, `[sv1-listener.*]`, `[sv1-upstream.*]`) from one INI file (`config/sld.conf.example`), wiring internal hops over zero-socket KJ in-memory pipes (`inproc://`). Supports `--check` for offline topology validation. |
 | **`sl-miner-sim`** | [`tools/sl-miner-sim.cpp`](tools/sl-miner-sim.cpp) | Test Harness | Headless simulated miner client for benchmarking, automated testing, and network verification. It searches a real nonce range against the delivered target, so point it at an upstream with a low `mindiff` when a share would otherwise need more hashes than a CPU can do. |
 
-### Native Miner Firmware
+### Ecosystem: Miner Firmware, Servers & Labs
 
-* **Bitaxe / ESP32 (`ESP-Miner`):** <https://github.com/mutatrum/ESP-Miner/tree/stratum-local>
+**Native Miner Firmware:**
+* **Bitaxe / ESP32 (`ESP-Miner`):** <https://github.com/mutatrum/ESP-Miner/tree/stratum-local> ([upstream PR #2165](https://github.com/bitaxeorg/ESP-Miner/pull/2165))
+* **Bitaxe / Rust (`esp-miner-rs`):** <https://github.com/bitaxeorg/esp-miner-rs>
+* **NerdMiner / ESP32 (`NerdMiner_v2`):** <https://github.com/Dolu89/NerdMiner_v2/tree/stratum-local>
 * **Canaan Avalon (`canaan_sdk_for_linux`, experimental / untested on hardware):** <https://github.com/mutatrum/canaan_sdk_for_linux/tree/stratum-local>
+
+**Other Implementations & Test Labs:**
+* **`stratum-local-rs` (Rust `#![no_std]` crate):** <https://git.mutatrum.com/mutatrum/stratum-local-rs> ([GitHub mirror](https://github.com/mutatrum/stratum-local-rs))
+* **`libbitcoin` (`bs`):** Native C++ Stratum Local server inside the [Libbitcoin](https://github.com/libbitcoin) full node.
+* **`rbitcoin` (`rbitcoin-sl`):** Native Rust Stratum Local server for the [rbitcoin](https://github.com/rbitcoin-org/rbitcoin) full node (built on `stratum-local-rs`, [PR #2342](https://github.com/rbitcoin-org/rbitcoin/pull/2342)).
+* **`sl-signet-lab`:** Docker Compose private `OP_TRUE` Signet test lab with `sl-server`, `sl-observer`, a lightweight block explorer, optional HAProxy TLS termination, and the `sl-swarm` / `libslclient` multi-miner CPU simulator: <https://github.com/Dolu89/sl-signet-lab>
 
 ---
 
@@ -107,9 +116,10 @@ stratum-local/
 │   └── config_parser.cpp      # Unified INI / CLI loader for companion daemons
 ├── tools/                     # Miner simulator (sl-miner-sim), GBT helper, release packaging
 └── tests/
-    ├── unit/                  # Unit tests (varint, Cap'n Proto wire, TCP, codecs, vardiff)
+    ├── unit/                  # Unit tests (Cap'n Proto wire, TCP, codecs, vardiff, prefix slicer)
     ├── integration/           # Asynchronous end-to-end multi-socket integration tests
-    └── regtest/               # Integration tests with Bitcoin Core multiprocess node
+    ├── regtest/               # Integration tests with Bitcoin Core multiprocess node
+    └── fuzz/                  # libFuzzer harnesses, seed corpora, and ASan/UBSan suite
 ```
 
 ---
@@ -189,7 +199,8 @@ Thread multicast removes per-miner job transfers outright. BLE broadcast scales 
 * **Protocol Glossary:** [docs/glossary.md](docs/glossary.md)
 * **Protocol Translation Reference:** [docs/translation-reference.md](docs/translation-reference.md)
 * **Web & Browser Bindings:** [docs/web-bindings.md](docs/web-bindings.md)
-* **Rust Protocol Crate (`#![no_std]`):** [stratum-local-rs](https://git.mutatrum.com/mutatrum/stratum-local-rs) (zero-allocation wire codec, coinbase/prefix helpers, and optional `miner` / `proxy` / `server` / `tokio` / `embedded-io-async` modules)
+* **Rust Protocol Crate (`#![no_std]`):** [stratum-local-rs](https://git.mutatrum.com/mutatrum/stratum-local-rs)
+* **Fuzzing & Sanitizers:** [tests/fuzz/README.md](tests/fuzz/README.md) (ASan/UBSan builds and `libFuzzer` harnesses)
 * **Upstream Bitcoin Core IPC:** [interfaces::Mining](https://github.com/bitcoin/bitcoin/blob/master/src/ipc/capnp/mining.capnp)
 
 ---
@@ -197,6 +208,9 @@ Thread multicast removes per-miner job transfers outright. BLE broadcast scales 
 ## Acknowledgments
 
 * [Eric Voskuil](https://github.com/evoskuil) ([Libbitcoin](https://github.com/libbitcoin)) for detailed protocol specification review and design feedback.
+* [kravens](https://github.com/kravens) (first external contributor to `stratum-local`) for FD-exhaustion, SV1, and duplicate-filter hardening.
+* [Georges760](https://github.com/Georges760) (first external contributor to `stratum-local-rs`) for generic hardware SHA-256 accelerator support.
+* [Dolu89](https://github.com/Dolu89) for `sl-signet-lab` and the `NerdMiner_v2` Stratum Local firmware fork.
 * [mweinberg](https://github.com/mweinberg), [skot9000](https://github.com/skot), [WantClue](https://github.com/WantClue), and [johnny9](https://github.com/johnny9) for early feedback and discussion.
 
 ---
