@@ -49,7 +49,7 @@ Building this repository (`cmake --build build`) produces the following componen
 * **Canaan Avalon (`canaan_sdk_for_linux`, experimental / untested on hardware):** <https://github.com/mutatrum/canaan_sdk_for_linux/tree/stratum-local>
 
 **Other Implementations & Test Labs:**
-* **`stratum-local-rs` (Rust `#![no_std]` crate):** <https://git.mutatrum.com/mutatrum/stratum-local-rs> ([GitHub mirror](https://github.com/mutatrum/stratum-local-rs))
+* **`stratum-local` (Rust `#![no_std]` crate):** [crates.io](https://crates.io/crates/stratum-local), [docs.rs](https://docs.rs/stratum-local), [source](https://git.mutatrum.com/mutatrum/stratum-local-rs) ([GitHub mirror](https://github.com/mutatrum/stratum-local-rs))
 * **`libbitcoin` (`bs`):** Native C++ Stratum Local server inside the [Libbitcoin](https://github.com/libbitcoin) full node.
 * **`rbitcoin` (`rbitcoin-sl`):** Native Rust Stratum Local server for the [rbitcoin](https://github.com/rbitcoin-org/rbitcoin) full node (built on `stratum-local-rs`, [PR #2342](https://github.com/rbitcoin-org/rbitcoin/pull/2342)).
 * **`sl-signet-lab`:** Docker Compose private `OP_TRUE` Signet test lab with `sl-server`, `sl-observer`, a lightweight block explorer, optional HAProxy TLS termination, and the `sl-swarm` / `libslclient` multi-miner CPU simulator: <https://github.com/Dolu89/sl-signet-lab>
@@ -199,7 +199,6 @@ Thread multicast removes per-miner job transfers outright. BLE broadcast scales 
 * **Protocol Glossary:** [docs/glossary.md](docs/glossary.md)
 * **Protocol Translation Reference:** [docs/translation-reference.md](docs/translation-reference.md)
 * **Web & Browser Bindings:** [docs/web-bindings.md](docs/web-bindings.md)
-* **Rust Protocol Crate (`#![no_std]`):** [stratum-local-rs](https://git.mutatrum.com/mutatrum/stratum-local-rs)
 * **Fuzzing & Sanitizers:** [tests/fuzz/README.md](tests/fuzz/README.md) (ASan/UBSan builds and `libFuzzer` harnesses)
 * **Upstream Bitcoin Core IPC:** [interfaces::Mining](https://github.com/bitcoin/bitcoin/blob/master/src/ipc/capnp/mining.capnp)
 

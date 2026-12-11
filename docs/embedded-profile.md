@@ -90,7 +90,7 @@ An embedded decoder traverses unpacked structs using standard Cap'n Proto pointe
 
 ## 4. Reference Embedded Libraries & Firmware
 
-* **Rust (`#![no_std]`):** [`stratum-local-rs`](https://git.mutatrum.com/mutatrum/stratum-local-rs) implements this profile with zero heap allocation (`#![forbid(unsafe_code)]`), including a cancellation-safe static `FrameBuffer<N>` (`embedded-io-async`), streaming coinbase hashing, and generic `digest::Digest` support for hardware SHA-256 accelerators.
+* **Rust (`#![no_std]`):** [`stratum-local`](https://crates.io/crates/stratum-local) ([docs.rs](https://docs.rs/stratum-local), [source](https://git.mutatrum.com/mutatrum/stratum-local-rs)) implements this profile with zero heap allocation (`#![forbid(unsafe_code)]`), including a cancellation-safe static `FrameBuffer<N>` (`embedded-io-async`), streaming coinbase hashing, and generic `digest::Digest` support for hardware SHA-256 accelerators.
 * **Firmware Implementations:**
   * [`ESP-Miner` (`stratum-local` branch)](https://github.com/mutatrum/ESP-Miner/tree/stratum-local) ([upstream PR #2165](https://github.com/bitaxeorg/ESP-Miner/pull/2165), C / ESP-IDF for Bitaxe)
   * [`esp-miner-rs`](https://github.com/bitaxeorg/esp-miner-rs) (Rust for Bitaxe, using `stratum-local-rs`)
