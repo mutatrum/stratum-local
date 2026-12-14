@@ -42,9 +42,10 @@ Building this repository (`cmake --build build`) produces the following componen
 
 ### Ecosystem: Miner Firmware, Servers & Labs
 
-**Native Miner Firmware:**
+**Native Miner Firmware & Daemons:**
 * **Bitaxe / ESP32 (`ESP-Miner`):** <https://github.com/mutatrum/ESP-Miner/tree/stratum-local> ([upstream PR #2165](https://github.com/bitaxeorg/ESP-Miner/pull/2165))
 * **Bitaxe / Rust (`esp-miner-rs`):** <https://github.com/bitaxeorg/esp-miner-rs>
+* **Mujina / Rust (`mujina`):** <https://github.com/256foundation/mujina> (built on `stratum-local`, [PR #163](https://github.com/256foundation/mujina/pull/163))
 * **NerdMiner / ESP32 (`NerdMiner_v2`):** <https://github.com/Dolu89/NerdMiner_v2/tree/stratum-local>
 * **Canaan Avalon (`canaan_sdk_for_linux`, experimental / untested on hardware):** <https://github.com/mutatrum/canaan_sdk_for_linux/tree/stratum-local>
 
