@@ -397,7 +397,7 @@ inline bool is_inconclusive_error(const std::string& reason) {
     if (reason.empty()) return false;
     if (reason.find("inconclusive") != std::string::npos) return true;
     if (reason.find("ipc-exception") != std::string::npos) return true;
-    if (reason == "not-connected" || reason == "validation-client-disconnected") return true;
+    if (reason == "not-connected" || reason == "validation-client-disconnected" || reason == "no-active-template") return true;
     if (reason == "time-too-new") return true;
     return false;
 }

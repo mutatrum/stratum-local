@@ -37,6 +37,20 @@ public:
         return kj::READY_NOW;
     }
 };
+class ValidationTaskErrorHandler final : public kj::TaskSet::ErrorHandler {
+public:
+    explicit ValidationTaskErrorHandler(std::function<void(kj::Exception&&)> on_error)
+        : m_on_error(std::move(on_error)) {}
+
+    void taskFailed(kj::Exception&& exception) override {
+        if (m_on_error) {
+            m_on_error(std::move(exception));
+        }
+    }
+
+private:
+    std::function<void(kj::Exception&&)> m_on_error;
+};
 #pragma GCC diagnostic pop
 
 std::string cookiePathForSocket(const std::string& socket_path) {
@@ -72,6 +86,100 @@ bool is_unimplemented_method(const kj::Exception& e) {
     return desc.find("not implemented") != std::string::npos ||
            desc.find("unknown method") != std::string::npos ||
            desc.find("unimplemented") != std::string::npos;
+}
+
+bool parse_template_block_coinbase_bounds(
+    std::span<const uint8_t> raw_block,
+    uint64_t& total_tx_count,
+    size_t& vtx1_offset) {
+    const size_t raw_size = raw_block.size();
+    total_tx_count = 1;
+    vtx1_offset = raw_size;
+    if (raw_size < 80) {
+        return false;
+    }
+
+    uint64_t tx_count = 0;
+    size_t consumed = 0;
+    if (!read_compact_size(raw_block.subspan(80), tx_count, consumed)) {
+        return false;
+    }
+    total_tx_count = tx_count;
+    size_t offset = 80 + consumed;
+    if (offset + 4 > raw_size) {
+        return false;
+    }
+
+    offset += 4; // version
+    bool has_witness = false;
+    if (offset + 2 <= raw_size && raw_block[offset] == 0x00) {
+        has_witness = true;
+        offset += 2; // marker + flag
+    }
+
+    uint64_t vin_count = 0;
+    size_t cs_len = 0;
+    if (offset > raw_size || !read_compact_size(raw_block.subspan(offset), vin_count, cs_len)) {
+        return false;
+    }
+    offset += cs_len;
+    for (uint64_t i = 0; i < vin_count; ++i) {
+        if (offset + 36 > raw_size) {
+            return false;
+        }
+        offset += 36; // outpoint
+        uint64_t ss_len = 0;
+        if (!read_compact_size(raw_block.subspan(offset), ss_len, cs_len) ||
+            ss_len > raw_size - offset - cs_len ||
+            cs_len + ss_len + 4 > raw_size - offset) {
+            return false;
+        }
+        offset += cs_len + ss_len + 4; // scriptSig + sequence
+    }
+
+    uint64_t vout_count = 0;
+    if (offset > raw_size || !read_compact_size(raw_block.subspan(offset), vout_count, cs_len)) {
+        return false;
+    }
+    offset += cs_len;
+    for (uint64_t i = 0; i < vout_count; ++i) {
+        if (offset + 8 > raw_size) {
+            return false;
+        }
+        offset += 8; // value
+        uint64_t spk_len = 0;
+        if (!read_compact_size(raw_block.subspan(offset), spk_len, cs_len) ||
+            spk_len > raw_size - offset - cs_len) {
+            return false;
+        }
+        offset += cs_len + spk_len;
+    }
+
+    if (has_witness) {
+        for (uint64_t i = 0; i < vin_count; ++i) {
+            uint64_t stack_count = 0;
+            if (offset > raw_size || !read_compact_size(raw_block.subspan(offset), stack_count, cs_len)) {
+                return false;
+            }
+            offset += cs_len;
+            for (uint64_t j = 0; j < stack_count; ++j) {
+                uint64_t item_len = 0;
+                if (offset > raw_size ||
+                    !read_compact_size(raw_block.subspan(offset), item_len, cs_len) ||
+                    item_len > raw_size - offset - cs_len) {
+                    return false;
+                }
+                offset += cs_len + item_len;
+            }
+        }
+    }
+
+    if (offset + 4 > raw_size) {
+        return false;
+    }
+    offset += 4; // locktime
+    vtx1_offset = offset;
+    return true;
 }
 
 } // anonymous namespace
@@ -138,6 +246,22 @@ bool MiningClient::connect() {
             mk.setName("bitcoin-execution");
             m_exec_thread = mk.send().wait(ws).getResult();
         }
+        {
+            auto mk = m_server_threadmap.makeThreadRequest();
+            mk.setName("bitcoin-validation");
+            m_val_exec_thread = mk.send().wait(ws).getResult();
+        }
+
+        m_validation_error_handler = std::make_unique<ValidationTaskErrorHandler>(
+            [this](kj::Exception&& e) {
+                m_check_in_flight = false;
+                auto cb = std::move(m_in_flight_check_cb);
+                m_in_flight_check_cb = nullptr;
+                if (cb) {
+                    cb({false, std::string("ipc-exception: ") + e.getDescription().cStr(), ""});
+                }
+            });
+        m_validation_tasks = std::make_unique<kj::TaskSet>(*m_validation_error_handler);
 
         m_connected.store(true);
     } catch (const kj::Exception&) {
@@ -165,14 +289,25 @@ void MiningClient::disconnect() {
     m_has_template.store(false);
     m_was_reconnected.store(true);
     m_legacy_submit = false;
+    m_legacy_check_solution = false;
+    // Cancel any in-flight async checkSolution() BEFORE tearing down m_rpc_client.
+    m_validation_tasks.reset();
+    m_validation_error_handler.reset();
+    m_check_in_flight = false;
+    auto pending_cb = std::move(m_in_flight_check_cb);
+    m_in_flight_check_cb = nullptr;
     m_templates.clear();
     m_latest_job_id = 0;
     m_mining = nullptr;
+    m_val_exec_thread = nullptr;
     m_exec_thread = nullptr;
     m_callback_thread = nullptr;
     m_server_threadmap = nullptr;
     m_our_threadmap = nullptr;
     m_rpc_client.reset();
+    if (pending_cb) {
+        pending_cb({false, "validation-client-disconnected", ""});
+    }
 }
 
 bool MiningClient::isConnected() const {
@@ -374,6 +509,160 @@ CheckBlockResult MiningClient::checkBlock(const std::vector<uint8_t>& raw_block,
     }
 }
 
+kj::Promise<CheckBlockResult> MiningClient::runLegacyCheckSolutionAsync(
+    ipc::capnp::messages::BlockTemplate::Client tpl,
+    uint32_t version,
+    uint32_t timestamp,
+    uint32_t nonce,
+    std::vector<uint8_t> coinbase_tx,
+    bool check_pow) {
+    auto req = tpl.getBlockRequest();
+    fillValidationContext(req.initContext());
+    return req.send().then(
+        [this, version, timestamp, nonce, cb = std::move(coinbase_tx), check_pow](auto resp) -> kj::Promise<CheckBlockResult> {
+            auto block_data = resp.getResult();
+            if (block_data.size() < 80) {
+                return CheckBlockResult{false, "ipc-exception: truncated getBlock response", ""};
+            }
+
+            std::span<const uint8_t> raw_template(
+                reinterpret_cast<const uint8_t*>(block_data.begin()), block_data.size());
+            uint64_t total_tx_count = 1;
+            size_t vtx1_offset = raw_template.size();
+            if (!parse_template_block_coinbase_bounds(raw_template, total_tx_count, vtx1_offset)) {
+                return CheckBlockResult{false, "ipc-exception: failed to parse template block coinbase bounds", ""};
+            }
+
+            std::array<uint8_t, 80> header{};
+            std::memcpy(header.data(), raw_template.data(), 80);
+            WriteLE32(header.data() + 0, version);
+            WriteLE32(header.data() + 68, timestamp);
+            WriteLE32(header.data() + 76, nonce);
+
+            auto candidate_raw_block = assemble_raw_block(
+                header, total_tx_count, cb, raw_template, vtx1_offset);
+
+            auto chk = m_mining.checkBlockRequest();
+            fillValidationContext(chk.initContext());
+            chk.setBlock(kj::arrayPtr(
+                reinterpret_cast<const capnp::byte*>(candidate_raw_block.data()),
+                candidate_raw_block.size()));
+            auto opts = chk.initOptions();
+            opts.setCheckMerkleRoot(false);
+            opts.setCheckPow(check_pow);
+
+            return chk.send().then([](auto chk_resp) -> CheckBlockResult {
+                return {chk_resp.getResult(), chk_resp.getReason().cStr(), chk_resp.getDebug().cStr()};
+            });
+        }).catch_([](kj::Exception&& e) -> CheckBlockResult {
+            return {false, std::string("ipc-exception: ") + e.getDescription().cStr(), ""};
+        });
+}
+
+kj::Promise<CheckBlockResult> MiningClient::runCheckSolutionAsync(
+    ipc::capnp::messages::BlockTemplate::Client tpl,
+    uint32_t version,
+    uint32_t timestamp,
+    uint32_t nonce,
+    std::vector<uint8_t> coinbase_tx,
+    bool check_pow) {
+    if (m_legacy_check_solution) {
+        return runLegacyCheckSolutionAsync(
+            std::move(tpl), version, timestamp, nonce, std::move(coinbase_tx), check_pow);
+    }
+
+    auto req = tpl.checkSolutionRequest();
+    fillValidationContext(req.initContext());
+    req.setVersion(version);
+    req.setTimestamp(timestamp);
+    req.setNonce(nonce);
+    req.setCoinbase(kj::arrayPtr(reinterpret_cast<const capnp::byte*>(coinbase_tx.data()), coinbase_tx.size()));
+    auto opts = req.initOptions();
+    // AddMerkleRootAndCoinbase() computes hashMerkleRoot on the node before
+    // TestBlockValidity(); skipping checkMerkleRoot avoids redundant O(N)
+    // recomputation under cs_main.
+    opts.setCheckMerkleRoot(false);
+    opts.setCheckPow(check_pow);
+
+    return req.send().then(
+        [](auto resp) -> kj::Promise<CheckBlockResult> {
+            return CheckBlockResult{resp.getResult(), resp.getReason().cStr(), resp.getDebug().cStr()};
+        },
+        [this, tpl = std::move(tpl), version, timestamp, nonce, cb = std::move(coinbase_tx), check_pow](
+            kj::Exception&& e) mutable -> kj::Promise<CheckBlockResult> {
+            if (!is_unimplemented_method(e)) {
+                return CheckBlockResult{false, std::string("ipc-exception: ") + e.getDescription().cStr(), ""};
+            }
+            if (!m_legacy_check_solution) {
+                m_legacy_check_solution = true;
+                SL_LOG_INFO("[IPC] Node does not implement BlockTemplate::checkSolution (@11); falling back to getBlock() + checkBlock()");
+            }
+            return runLegacyCheckSolutionAsync(
+                std::move(tpl), version, timestamp, nonce, std::move(cb), check_pow);
+        });
+}
+
+bool MiningClient::startCheckSolution(
+    uint32_t job_id,
+    uint32_t version,
+    uint32_t timestamp,
+    uint32_t nonce,
+    std::vector<uint8_t> coinbase_tx,
+    bool check_pow,
+    std::function<void(CheckBlockResult)> on_complete) {
+    if (m_check_in_flight) {
+        return false;
+    }
+    if (!isConnected() || !m_validation_tasks) {
+        if (on_complete) {
+            on_complete({false, "not-connected", ""});
+        }
+        return true;
+    }
+
+    auto it = m_templates.find(job_id);
+    if (it == m_templates.end()) {
+        if (on_complete) {
+            on_complete({false, "no-active-template", ""});
+        }
+        return true;
+    }
+
+    m_check_in_flight = true;
+    m_in_flight_check_cb = std::move(on_complete);
+    auto promise = runCheckSolutionAsync(
+        it->second, version, timestamp, nonce, std::move(coinbase_tx), check_pow);
+    m_validation_tasks->add(promise.then([this](CheckBlockResult res) {
+        m_check_in_flight = false;
+        auto cb = std::move(m_in_flight_check_cb);
+        m_in_flight_check_cb = nullptr;
+        if (cb) {
+            cb(std::move(res));
+        }
+    }));
+    return true;
+}
+
+CheckBlockResult MiningClient::checkSolution(
+    uint32_t job_id,
+    uint32_t version,
+    uint32_t timestamp,
+    uint32_t nonce,
+    const std::vector<uint8_t>& coinbase_tx,
+    bool check_pow) {
+    if (!isConnected()) {
+        return {false, "not-connected", ""};
+    }
+
+    auto it = m_templates.find(job_id);
+    if (it == m_templates.end()) {
+        return {false, "no-active-template", ""};
+    }
+
+    return runCheckSolutionAsync(
+        it->second, version, timestamp, nonce, coinbase_tx, check_pow).wait(m_rpc_client->getWaitScope());
+}
+
 SubmitSolutionResult MiningClient::submitSolution(uint32_t job_id, uint32_t version, uint32_t timestamp, uint32_t nonce, const std::vector<uint8_t>& coinbase_tx) {
     if (!isConnected()) {
         return {SubmitStatus::IPC_ERROR, "not-connected", ""};
@@ -567,115 +856,21 @@ MiningJobData MiningClient::extractJobData(ipc::capnp::messages::BlockTemplate::
         }
     }
 
-    // 4. Extract raw block for consensus pre-validation
+    // 4. Populate wire transaction count from template tx fees (excludes coinbase).
+    // BlockTemplate::checkSolution() validates custom coinbases server-side without
+    // transferring the full serialized block via getBlock().
+    uint64_t total_tx_count = 1;
     try {
-        auto req = block_template.getBlockRequest();
+        auto req = block_template.getTxFeesRequest();
         fillContext(req.initContext());
         auto resp = req.send().wait(ws);
-        auto block_data = resp.getResult();
-        root_ctx.raw_template_block.assign(block_data.begin(), block_data.end());
-
-        // Parse total_tx_count and vtx1_offset
-        const size_t raw_size = root_ctx.raw_template_block.size();
-        root_ctx.vtx1_offset = raw_size;
-        if (raw_size >= 80) {
-            uint64_t tx_count = 0;
-            size_t consumed = 0;
-            if (read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + 80, raw_size - 80), tx_count, consumed)) {
-                root_ctx.total_tx_count = tx_count;
-                size_t offset = 80 + consumed;
-                bool parse_ok = (offset + 4 <= raw_size);
-                if (parse_ok) {
-                    offset += 4; // version
-                    bool has_witness = false;
-                    if (offset + 2 <= raw_size && root_ctx.raw_template_block[offset] == 0x00) {
-                        has_witness = true;
-                        offset += 2; // marker + flag
-                    }
-                    uint64_t vin_count = 0;
-                    size_t cs_len = 0;
-                    if (offset > raw_size ||
-                        !read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), vin_count, cs_len)) {
-                        parse_ok = false;
-                    } else {
-                        offset += cs_len;
-                        for (uint64_t i = 0; i < vin_count && parse_ok; ++i) {
-                            if (offset + 36 > raw_size) {
-                                parse_ok = false;
-                                break;
-                            }
-                            offset += 36; // outpoint
-                            uint64_t ss_len = 0;
-                            if (!read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), ss_len, cs_len) ||
-                                ss_len > raw_size - offset - cs_len ||
-                                cs_len + ss_len + 4 > raw_size - offset) {
-                                parse_ok = false;
-                                break;
-                            }
-                            offset += cs_len + ss_len + 4; // scriptSig + sequence
-                        }
-                    }
-                    uint64_t vout_count = 0;
-                    if (!parse_ok ||
-                        offset > raw_size ||
-                        !read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), vout_count, cs_len)) {
-                        parse_ok = false;
-                    } else {
-                        offset += cs_len;
-                        for (uint64_t i = 0; i < vout_count && parse_ok; ++i) {
-                            if (offset + 8 > raw_size) {
-                                parse_ok = false;
-                                break;
-                            }
-                            offset += 8; // value
-                            uint64_t spk_len = 0;
-                            if (!read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), spk_len, cs_len) ||
-                                spk_len > raw_size - offset - cs_len) {
-                                parse_ok = false;
-                                break;
-                            }
-                            offset += cs_len + spk_len;
-                        }
-                    }
-                    if (parse_ok && has_witness) {
-                        for (uint64_t i = 0; i < vin_count && parse_ok; ++i) {
-                            uint64_t stack_count = 0;
-                            if (offset > raw_size ||
-                                !read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), stack_count, cs_len)) {
-                                parse_ok = false;
-                                break;
-                            }
-                            offset += cs_len;
-                            for (uint64_t j = 0; j < stack_count && parse_ok; ++j) {
-                                uint64_t item_len = 0;
-                                if (offset > raw_size ||
-                                    !read_compact_size(std::span<const uint8_t>(root_ctx.raw_template_block.data() + offset, raw_size - offset), item_len, cs_len) ||
-                                    item_len > raw_size - offset - cs_len) {
-                                    parse_ok = false;
-                                    break;
-                                }
-                                offset += cs_len + item_len;
-                            }
-                        }
-                    }
-                    if (parse_ok && offset + 4 <= raw_size) {
-                        offset += 4; // locktime
-                        root_ctx.vtx1_offset = offset;
-                    } else {
-                        SL_LOG_ERROR("[IPC] Failed to parse raw template block coinbase bounds (size="
-                                     << raw_size << ", tx_count=" << tx_count << ")");
-                    }
-                }
-            }
-        }
+        total_tx_count = 1 + static_cast<uint64_t>(resp.getResult().size());
     } catch (const kj::Exception&) {
-        root_ctx.total_tx_count = 1;
-        root_ctx.vtx1_offset = root_ctx.raw_template_block.size();
+        total_tx_count = 1;
     }
 
-    // 5. Populate wire transaction count from parsed block template
     job.tx_count = static_cast<uint16_t>(
-        std::min<uint64_t>(root_ctx.total_tx_count > 0 ? root_ctx.total_tx_count : 1, UINT16_MAX));
+        std::min<uint64_t>(total_tx_count > 0 ? total_tx_count : 1, UINT16_MAX));
 
     return job;
 }

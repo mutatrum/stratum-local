@@ -93,6 +93,14 @@ protected:
         return kj::READY_NOW;
     }
 
+    kj::Promise<void> getTxFees(GetTxFeesContext context) override {
+        auto list = context.getResults().initResult(3);
+        list.set(0, 1000);
+        list.set(1, 2000);
+        list.set(2, 3000);
+        return kj::READY_NOW;
+    }
+
     kj::Promise<void> getCoinbaseMerklePath(GetCoinbaseMerklePathContext context) override {
         auto results = context.getResults();
         auto list = results.initResult(2);
@@ -117,6 +125,28 @@ protected:
 // Bitcoin Core 32.x: submitSolution @10 returns reason/debug/result.
 class MockBlockTemplateServer final : public MockBlockTemplateBase {
 protected:
+    kj::Promise<void> checkSolution(CheckSolutionContext context) override {
+        auto params = context.getParams();
+        assert(!params.getOptions().getCheckMerkleRoot());
+        auto results = context.getResults();
+        switch (params.getNonce()) {
+        case kNonceRejected:
+            results.setResult(false);
+            results.setReason("bad-cb-amount");
+            results.setDebug("coinbase pays too much");
+            break;
+        case kNonceInconclusive:
+            results.setResult(false);
+            results.setReason("inconclusive-not-best-prevblk");
+            results.setDebug("template tip is stale");
+            break;
+        default:
+            results.setResult(true);
+            break;
+        }
+        return kj::READY_NOW;
+    }
+
     kj::Promise<void> submitSolution(SubmitSolutionContext context) override {
         auto results = context.getResults();
         switch (context.getParams().getNonce()) {
@@ -146,9 +176,29 @@ protected:
     }
 };
 
-// Bitcoin Core 31.x: only submitSolutionOld7 @7 exists; @10 stays unimplemented.
+// Bitcoin Core 31.x: only submitSolutionOld7 @7 exists; @10 and checkSolution @11 stay unimplemented.
 class MockBlockTemplateLegacyServer final : public MockBlockTemplateBase {
 protected:
+    kj::Promise<void> getBlock(GetBlockContext context) override {
+        // Minimal valid 1-tx serialized block: 80-byte header + tx_count(1) + minimal legacy coinbase.
+        std::vector<uint8_t> raw(80, 0x00);
+        raw.push_back(0x01); // tx_count = 1
+        // Minimal legacy coinbase tx: version(4) + vin_count(1) + outpoint(36) + scriptSig_len(1) + scriptSig(1) + seq(4) + vout_count(1) + value(8) + spk_len(1) + spk(1) + locktime(4)
+        raw.insert(raw.end(), {0x02, 0x00, 0x00, 0x00}); // version
+        raw.push_back(0x01); // vin_count
+        raw.insert(raw.end(), 36, 0x00); // outpoint
+        raw.push_back(0x01); // scriptSig len
+        raw.push_back(0x51); // OP_1
+        raw.insert(raw.end(), {0xff, 0xff, 0xff, 0xff}); // sequence
+        raw.push_back(0x01); // vout_count
+        raw.insert(raw.end(), 8, 0x00); // value
+        raw.push_back(0x01); // spk len
+        raw.push_back(0x51); // OP_1
+        raw.insert(raw.end(), {0x00, 0x00, 0x00, 0x00}); // locktime
+        context.getResults().setResult(kj::arrayPtr(reinterpret_cast<const capnp::byte*>(raw.data()), raw.size()));
+        return kj::READY_NOW;
+    }
+
     kj::Promise<void> submitSolutionOld7(SubmitSolutionOld7Context context) override {
         context.getResults().setResult(true);
         return kj::READY_NOW;
@@ -323,6 +373,7 @@ void test_mining_client_ipc_flow() {
     assert(job.template_vout_count == 1);
     assert(job.template_vouts.size() == 38);
     assert(job.merkle_path.size() == 2);
+    assert(job.tx_count == 4); // 1 coinbase + 3 tx fees
     // The reservation covers the block header and tx-count envelope, so the job
     // carries the coinbase ceiling rather than the raw reservation.
     assert(client.getTemplateReserve() == stratum_local::DEFAULT_BLOCK_RESERVED_WEIGHT);
@@ -331,13 +382,58 @@ void test_mining_client_ipc_flow() {
     assert(job.coinbase_weight_budget <= job.root_context->max_coinbase_weight);
     std::cout << "  [PASS] createNewBlock() extracted structured MiningJobData." << std::endl;
 
-    // Verify checkBlock (consensus pre-validation)
+    // Verify checkBlock (legacy consensus pre-validation)
     std::vector<uint8_t> dummy_block(100, 0x42);
     auto check_res = client.checkBlock(dummy_block, false);
     assert(check_res.valid);
     std::cout << "  [PASS] checkBlock(checkPow = false) verified candidate block." << std::endl;
 
+    // Verify BlockTemplate::checkSolution @11 (lightweight consensus pre-validation)
     std::vector<uint8_t> dummy_coinbase(50, 0x99);
+    auto check_sol_ok = client.checkSolution(job.job_id, job.version, job.ntime, kNonceAccepted, dummy_coinbase, false);
+    assert(check_sol_ok.valid);
+    assert(!client.usesLegacyCheckSolution());
+
+    auto check_sol_rej = client.checkSolution(job.job_id, job.version, job.ntime, kNonceRejected, dummy_coinbase, false);
+    assert(!check_sol_rej.valid);
+    assert(check_sol_rej.reason == "bad-cb-amount");
+    assert(check_sol_rej.debug == "coinbase pays too much");
+
+    auto check_sol_inc = client.checkSolution(job.job_id, job.version, job.ntime, kNonceInconclusive, dummy_coinbase, false);
+    assert(!check_sol_inc.valid);
+    assert(check_sol_inc.reason == "inconclusive-not-best-prevblk");
+    assert(stratum_local::is_inconclusive_error(check_sol_inc.reason));
+
+    auto check_sol_missing = client.checkSolution(999999, job.version, job.ntime, kNonceAccepted, dummy_coinbase, false);
+    assert(!check_sol_missing.valid);
+    assert(check_sol_missing.reason == "no-active-template");
+    assert(stratum_local::is_inconclusive_error(check_sol_missing.reason));
+    std::cout << "  [PASS] checkSolution @11 verified valid, rejected, inconclusive, and missing-template paths." << std::endl;
+
+    // Verify async startCheckSolution() runs concurrently with waitNext() at concurrency 1
+    bool async_cb_fired = false;
+    stratum_local::CheckBlockResult async_res{};
+    bool started = client.startCheckSolution(
+        job.job_id, job.version, job.ntime, kNonceAccepted, dummy_coinbase, false,
+        [&](stratum_local::CheckBlockResult res) {
+            async_cb_fired = true;
+            async_res = std::move(res);
+        });
+    assert(started);
+    assert(client.hasInFlightCheckSolution());
+    // Concurrency is capped at 1 in-flight validation
+    bool second_started = client.startCheckSolution(
+        job.job_id, job.version, job.ntime, kNonceAccepted, dummy_coinbase, false,
+        [](stratum_local::CheckBlockResult) {});
+    assert(!second_started);
+    // Driving waitNext() pumps the KJ event loop and completes the async checkSolution without interrupting waitNext()
+    auto concurrent_next = client.waitNext(0.0, 0);
+    assert(concurrent_next.has_value());
+    assert(async_cb_fired);
+    assert(async_res.valid);
+    assert(!client.hasInFlightCheckSolution());
+    std::cout << "  [PASS] startCheckSolution() ran asynchronously alongside waitNext() with concurrency 1." << std::endl;
+
     auto submit = [&](uint32_t nonce) {
         return client.submitSolution(job.job_id, job.version, job.ntime, nonce, dummy_coinbase);
     };
@@ -382,7 +478,7 @@ void test_mining_client_ipc_flow() {
     client.setBlockReservedWeight(stratum_local::MIN_BLOCK_RESERVED_WEIGHT);
     auto lagged = client.waitNext(0.0, 0);
     assert(lagged.has_value());
-    assert(lagged->job_id == job.job_id + 1);
+    assert(lagged->job_id == concurrent_next->job_id + 1);
     assert(lagged->root_context.has_value());
     assert(client.getTemplateReserve() == stratum_local::DEFAULT_BLOCK_RESERVED_WEIGHT);
     assert(lagged->root_context->max_coinbase_weight ==
@@ -439,11 +535,21 @@ void test_mining_client_legacy_fallback() {
     stratum_local::MiningClient client(mock.socket_path);
     assert(client.connect());
     assert(!client.usesLegacySubmit());
+    assert(!client.usesLegacyCheckSolution());
 
     auto job_opt = client.createNewBlock();
     assert(job_opt.has_value());
     const auto& job = *job_opt;
     std::vector<uint8_t> dummy_coinbase(50, 0x99);
+
+    auto first_check = client.checkSolution(job.job_id, job.version, job.ntime, kNonceAccepted, dummy_coinbase, false);
+    assert(first_check.valid);
+    assert(client.usesLegacyCheckSolution());
+
+    auto second_check = client.checkSolution(job.job_id, job.version, job.ntime, kNonceAccepted, dummy_coinbase, false);
+    assert(second_check.valid);
+    assert(client.usesLegacyCheckSolution());
+    std::cout << "  [PASS] checkSolution fell back to getBlock() + checkBlock() on legacy node." << std::endl;
 
     auto first = client.submitSolution(job.job_id, job.version, job.ntime, kNonceAccepted, dummy_coinbase);
     assert(first.status == stratum_local::SubmitStatus::ACCEPTED);

@@ -251,6 +251,33 @@ void StratumServerDaemon::wakeTemplateThread() {
     }
 }
 
+void StratumServerDaemon::notifyTemplateValidation() {
+    kj::Maybe<kj::Own<const kj::Executor>> exec_ref{nullptr};
+    {
+        std::lock_guard<std::mutex> lock(m_template_handle->mutex);
+        KJ_IF_MAYBE(e, m_template_handle->executor) {
+            if (m_template_handle->pump_validation && (*e)->isLive()) {
+                exec_ref = (*e)->addRef();
+            }
+        }
+    }
+    KJ_IF_MAYBE(e, exec_ref) {
+        auto handle = m_template_handle;
+        try {
+            (*e)->executeAsync([handle]() {
+                std::function<void()> pump;
+                {
+                    std::lock_guard<std::mutex> lock(handle->mutex);
+                    pump = handle->pump_validation;
+                }
+                if (pump) {
+                    pump();
+                }
+            }).detach([](kj::Exception&&) {});
+        } catch (...) {}
+    }
+}
+
 StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
     const stratum::capnp::SubmitShare::Reader& share,
     std::shared_ptr<ClientSession> session,
@@ -268,6 +295,7 @@ StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
     auto val_key = compute_payout_script_key(miner_vouts);
     std::string val_key_hex = to_hex(val_key);
 
+    bool queued_validation = false;
     {
         std::lock_guard<std::mutex> lock(m_val_mutex);
         ScriptValidationEntry cached_entry;
@@ -287,10 +315,20 @@ StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
                             << sanitize_log_field(user_identity));
             } else {
                 m_in_flight_keys.insert(val_key_hex);
-                m_pending_validations.push_back({val_key_hex, job.job_id, val.header, val.extended_cb});
-                m_val_cv.notify_one();
+                m_pending_validations.push_back({
+                    val_key_hex,
+                    job.job_id,
+                    share.getVersion(),
+                    share.getNtime(),
+                    share.getNonce(),
+                    val.extended_cb
+                });
+                queued_validation = true;
             }
         }
+    }
+    if (queued_validation) {
+        notifyTemplateValidation();
     }
 
     std::optional<std::array<uint8_t, 32>> new_target_opt;
@@ -440,7 +478,6 @@ kj::Promise<void> StratumServerDaemon::start() {
         return kj::joinPromises(bind_promises.releaseAsArray()).then([this]() {
             SL_LOG_INFO("[NET] Listeners bound: count=" << m_host_listeners.size()
                         << " workers=1 reuseport=false");
-            m_val_thread = std::thread([this]() { runValidationThread(); });
             m_template_thread = std::thread([this]() { runTemplateThread(); });
             m_tasks.add(tickerAndBroadcastLoop());
         });
@@ -559,7 +596,6 @@ kj::Promise<void> StratumServerDaemon::start() {
                 << " workers=" << num_workers
                 << " reuseport=" << (num_workers == 1 ? "false" : "true"));
 
-    m_val_thread = std::thread([this]() { runValidationThread(); });
     m_template_thread = std::thread([this]() { runTemplateThread(); });
     m_tasks.add(tickerAndBroadcastLoop());
     return kj::READY_NOW;
@@ -620,11 +656,6 @@ void StratumServerDaemon::stop() {
         return;
     }
 
-    m_val_cv.notify_all();
-    if (m_val_thread.joinable()) {
-        m_val_thread.join();
-    }
-
     wakeTemplateThread();
     if (m_template_thread.joinable()) {
         m_template_thread.join();
@@ -661,89 +692,63 @@ void StratumServerDaemon::stop() {
     m_workers.clear();
 }
 
-void StratumServerDaemon::runValidationThread() {
-    MiningClient validationClient(m_config.socket_path);
-    validationClient.setBlockReservedWeight(MIN_BLOCK_RESERVED_WEIGHT);
-
-    while (m_running.load(std::memory_order_relaxed) && !validationClient.isConnected()) {
-        if (validationClient.connect()) {
-            SL_LOG_INFO("[IPC] Consensus validation client connected to Bitcoin Core!");
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    }
-
-    while (m_running.load(std::memory_order_relaxed)) {
-        std::vector<ValidationTask> tasks;
-        {
-            std::unique_lock<std::mutex> lock(m_val_task_mutex);
-            m_val_cv.wait_for(lock, std::chrono::milliseconds(100), [this]() {
-                return !m_pending_validations.empty() || !m_running.load(std::memory_order_relaxed);
-            });
-            if (!m_running.load(std::memory_order_relaxed)) break;
-            if (m_pending_validations.empty()) continue;
-            tasks = std::move(m_pending_validations);
-            m_pending_validations.clear();
-        }
-
-        if (!validationClient.isConnected()) {
-            if (!validationClient.connect()) {
-                std::lock_guard<std::mutex> lock(m_val_mutex);
-                for (auto& task : tasks) {
-                    m_in_flight_keys.erase(task.val_key_hex);
-                    m_val_cache.put(task.val_key_hex, {true, "validation-client-disconnected", ScriptValidationStatus::PROVISIONALLY_VALID});
-                    SL_LOG_WARN("[CONSENSUS] Node checkBlock returned inconclusive (validation-client-disconnected); accepted share provisionally on local structural checks.");
-                }
-                continue;
-            }
-        }
-
-        for (auto& task : tasks) {
-            std::vector<uint8_t> candidate_raw_block;
-            bool job_active = false;
-            if (auto job_opt = m_validator->getJob(task.job_id);
-                job_opt && job_opt->root_context.has_value()) {
-                job_active = true;
-                candidate_raw_block = assemble_raw_block(
-                    task.header,
-                    job_opt->root_context->total_tx_count,
-                    task.extended_cb,
-                    job_opt->root_context->raw_template_block,
-                    job_opt->root_context->vtx1_offset);
-            }
-
-            if (!job_active) {
-                std::lock_guard<std::mutex> lock(m_val_mutex);
-                m_in_flight_keys.erase(task.val_key_hex);
-                m_val_cache.put(task.val_key_hex, {true, "job-expired", ScriptValidationStatus::PROVISIONALLY_VALID});
-                continue;
-            }
-
-            auto res = validationClient.checkBlock(candidate_raw_block, /*check_pow=*/false);
-            {
-                std::lock_guard<std::mutex> lock(m_val_mutex);
-                m_in_flight_keys.erase(task.val_key_hex);
-                if (res.valid) {
-                    m_val_cache.put(task.val_key_hex, {true, res.reason, ScriptValidationStatus::VALID});
-                } else if (is_inconclusive_error(res.reason)) {
-                    m_val_cache.put(task.val_key_hex, {true, res.reason, ScriptValidationStatus::PROVISIONALLY_VALID});
-                    SL_LOG_WARN("[CONSENSUS] Node checkBlock returned inconclusive ("
-                                << res.reason << "); accepted share provisionally on local structural checks.");
-                } else {
-                    m_val_cache.put(task.val_key_hex, {false, res.reason, ScriptValidationStatus::INVALID});
-                    SL_LOG_WARN("[PRE-VALIDATION REJECT] " << res.reason << " (" << res.debug << ")");
-                }
-            }
-        }
-    }
-    validationClient.disconnect();
-}
-
 void StratumServerDaemon::runTemplateThread() {
     MiningClient templateClient(m_config.socket_path);
+    std::function<void()> pump_validation;
+    pump_validation = [this, &templateClient, &pump_validation]() {
+        while (templateClient.isConnected() && !templateClient.hasInFlightCheckSolution()) {
+            ValidationTask task;
+            {
+                std::lock_guard<std::mutex> lock(m_val_task_mutex);
+                if (m_pending_validations.empty()) {
+                    return;
+                }
+                task = std::move(m_pending_validations.front());
+                m_pending_validations.pop_front();
+            }
+
+            if (!templateClient.hasTemplate(task.job_id)) {
+                std::lock_guard<std::mutex> lock(m_val_mutex);
+                m_in_flight_keys.erase(task.val_key_hex);
+                m_val_cache.put(task.val_key_hex, {true, "no-active-template", ScriptValidationStatus::PROVISIONALLY_VALID});
+                continue;
+            }
+
+            std::string val_key = task.val_key_hex;
+            templateClient.startCheckSolution(
+                task.job_id,
+                task.version,
+                task.timestamp,
+                task.nonce,
+                std::move(task.extended_cb),
+                /*check_pow=*/false,
+                [this, &templateClient, &pump_validation, val_key = std::move(val_key)](CheckBlockResult res) {
+                    {
+                        std::lock_guard<std::mutex> lock(m_val_mutex);
+                        m_in_flight_keys.erase(val_key);
+                        if (res.valid) {
+                            m_val_cache.put(val_key, {true, res.reason, ScriptValidationStatus::VALID});
+                        } else if (is_inconclusive_error(res.reason)) {
+                            m_val_cache.put(val_key, {true, res.reason, ScriptValidationStatus::PROVISIONALLY_VALID});
+                            SL_LOG_WARN("[CONSENSUS] Node checkSolution returned inconclusive ("
+                                        << res.reason << "); accepted share provisionally on local structural checks.");
+                        } else {
+                            m_val_cache.put(val_key, {false, res.reason, ScriptValidationStatus::INVALID});
+                            SL_LOG_WARN("[PRE-VALIDATION REJECT] " << res.reason << " (" << res.debug << ")");
+                        }
+                    }
+                    if (templateClient.isConnected()) {
+                        pump_validation();
+                    }
+                });
+            return;
+        }
+    };
+
     {
         std::lock_guard<std::mutex> lock(m_template_handle->mutex);
         m_template_handle->client = &templateClient;
+        m_template_handle->pump_validation = pump_validation;
     }
 
     auto reserve_snapshot = [this]() -> uint32_t {
@@ -880,6 +885,21 @@ void StratumServerDaemon::runTemplateThread() {
 
         if (!templateClient.isConnected()) {
             {
+                std::deque<ValidationTask> dropped;
+                {
+                    std::lock_guard<std::mutex> lock(m_val_task_mutex);
+                    dropped.swap(m_pending_validations);
+                }
+                if (!dropped.empty()) {
+                    std::lock_guard<std::mutex> lock(m_val_mutex);
+                    for (auto& task : dropped) {
+                        m_in_flight_keys.erase(task.val_key_hex);
+                        m_val_cache.put(task.val_key_hex, {true, "validation-client-disconnected", ScriptValidationStatus::PROVISIONALLY_VALID});
+                        SL_LOG_WARN("[CONSENSUS] Node checkSolution returned inconclusive (validation-client-disconnected); accepted share provisionally on local structural checks.");
+                    }
+                }
+            }
+            {
                 std::lock_guard<std::mutex> lock(m_template_handle->mutex);
                 m_template_handle->executor = nullptr;
             }
@@ -938,39 +958,17 @@ void StratumServerDaemon::runTemplateThread() {
                             rctx.witness_reserved,
                             job_opt->coinbase_sequence,
                             job_opt->coinbase_lock_time);
-                        auto leg_cb = assemble_legacy_coinbase(
-                            job_opt->coinbase_version,
-                            job_opt->script_sig_head,
-                            job_opt->script_sig_tail,
-                            {},
-                            job_opt->template_graffiti,
-                            {},
-                            dummy_miner_vouts,
-                            dummy_miner_vout_count,
-                            job_opt->template_vouts,
-                            job_opt->template_vout_count,
-                            job_opt->coinbase_sequence,
-                            job_opt->coinbase_lock_time);
-                        auto cb_txid = sha256d(leg_cb);
-                        auto merkle_root = fold_merkle_root(cb_txid, job_opt->merkle_path);
-                        auto header = assemble_block_header(
-                            job_opt->version,
-                            job_opt->prev_hash,
-                            merkle_root,
-                            job_opt->ntime,
-                            job_opt->nbits,
-                            0);
-                        auto test_block = assemble_raw_block(
-                            header,
-                            rctx.total_tx_count,
-                            ext_cb,
-                            rctx.raw_template_block,
-                            rctx.vtx1_offset);
 
-                        auto res = templateClient.checkBlock(test_block, /*check_pow=*/false);
+                        auto res = templateClient.checkSolution(
+                            job_opt->job_id,
+                            job_opt->version,
+                            job_opt->ntime,
+                            0,
+                            ext_cb,
+                            /*check_pow=*/false);
                         if (!res.valid) {
                             if (is_inconclusive_error(res.reason)) {
-                                SL_LOG_WARN("[CONSENSUS] Server payouts checkBlock returned inconclusive ("
+                                SL_LOG_WARN("[CONSENSUS] Server payouts checkSolution returned inconclusive ("
                                             << res.reason << "); proceeding with local structural checks.");
                             } else {
                                 SL_LOG_ERROR("[FATAL] Configured server payouts REJECTED by Bitcoin Core consensus: "
@@ -1063,6 +1061,18 @@ void StratumServerDaemon::runTemplateThread() {
             }
         }
 
+        // Dispatch at most one async checkSolution() on the dedicated "bitcoin-validation"
+        // mp::Thread so waitNext() is never interrupted or delayed by pre-validation.
+        pump_validation();
+
+        // If new winning block submissions arrived while processing, handle them before waitNext().
+        {
+            std::lock_guard<std::mutex> lock(m_sub_mutex);
+            if (!m_pending_submissions.empty()) {
+                continue;
+            }
+        }
+
         const uint32_t reserve_used = reserve_snapshot();
         if (reserve_used != templateClient.getTemplateReserve()) {
             const bool raised = raise_is_pending();
@@ -1138,6 +1148,7 @@ void StratumServerDaemon::runTemplateThread() {
         std::lock_guard<std::mutex> lock(m_template_handle->mutex);
         m_template_handle->executor = nullptr;
         m_template_handle->client = nullptr;
+        m_template_handle->pump_validation = nullptr;
     }
     templateClient.interruptWait();
     templateClient.disconnect();

@@ -14,9 +14,6 @@ namespace stratum_local {
 // Always std::nullopt on unpacked wire jobs received by intermediaries, bridges, and clients.
 struct RootTemplateContext {
     std::vector<uint8_t> witness_reserved;
-    std::vector<uint8_t> raw_template_block;
-    size_t vtx1_offset{0};
-    uint64_t total_tx_count{1};
     uint32_t max_coinbase_weight{0};
     uint32_t max_coinbase_sigops_cost{0};
 };

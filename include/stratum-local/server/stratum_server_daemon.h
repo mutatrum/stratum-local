@@ -10,8 +10,8 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <deque>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -43,7 +43,7 @@ public:
     StratumServerDaemon(const StratumServerDaemon&) = delete;
     StratumServerDaemon& operator=(const StratumServerDaemon&) = delete;
 
-    // Starts listeners, consensus pre-validation thread, and Bitcoin Core IPC template thread.
+    // Starts listeners and the Bitcoin Core IPC template/validation/submission thread.
     // Throws kj::Exception or std::runtime_error if listener binding fails.
     kj::Promise<void> start();
 
@@ -60,7 +60,9 @@ private:
     struct ValidationTask {
         std::string val_key_hex;
         uint32_t job_id{0};
-        std::array<uint8_t, 80> header{};
+        uint32_t version{0};
+        uint32_t timestamp{0};
+        uint32_t nonce{0};
         std::vector<uint8_t> extended_cb;
     };
 
@@ -99,6 +101,7 @@ private:
         std::mutex mutex;
         kj::Maybe<kj::Own<const kj::Executor>> executor{nullptr};
         MiningClient* client{nullptr};
+        std::function<void()> pump_validation;
     };
 
     kj::AsyncIoContext& m_context;
@@ -116,8 +119,7 @@ private:
     uint64_t m_configured_payout_floor_need{0};
 
     std::mutex m_val_task_mutex;
-    std::condition_variable m_val_cv;
-    std::vector<ValidationTask> m_pending_validations;
+    std::deque<ValidationTask> m_pending_validations;
 
     std::mutex m_val_mutex;
     LruCache<std::string, ScriptValidationEntry> m_val_cache;
@@ -129,7 +131,6 @@ private:
 
     std::vector<std::unique_ptr<WorkerReactor>> m_workers;
     std::vector<kj::Own<kj::ConnectionReceiver>> m_host_listeners;
-    std::thread m_val_thread;
     std::thread m_template_thread;
     MiningTickerTracker m_mining_ticker{std::chrono::seconds(60)};
     StatsFileWriter m_stats_writer;
@@ -139,13 +140,13 @@ private:
     void noteSessionNeed(uint32_t session_id, uint32_t need);
     void forgetSessionNeed(uint32_t session_id);
     void wakeTemplateThread();
+    void notifyTemplateValidation();
 
     StratumServer::ShareResult handleValidatedShare(
         const stratum::capnp::SubmitShare::Reader& share,
         std::shared_ptr<ClientSession> session,
         const ValidatedShare& val);
 
-    void runValidationThread();
     void runTemplateThread();
     kj::Promise<void> tickerAndBroadcastLoop();
 

@@ -155,6 +155,7 @@ void test_error_classification() {
     assert(stratum_local::is_inconclusive_error("ipc-exception: connection reset by peer"));
     assert(stratum_local::is_inconclusive_error("not-connected"));
     assert(stratum_local::is_inconclusive_error("validation-client-disconnected"));
+    assert(stratum_local::is_inconclusive_error("no-active-template"));
 
     // Deterministic consensus rejections MUST NOT be classified as inconclusive
     assert(!stratum_local::is_inconclusive_error("bad-cb-amount"));
