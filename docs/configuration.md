@@ -229,6 +229,8 @@ Section header: `[pool]`. *Audience: Community / micro-pool operators pooling ha
 | `fee` | `--fee <percent>` | `0.0` | Pool fee percentage deducted from available unallocated satoshis. |
 | `fee_address` | `--fee-address <addr>` | *(none)* | Bitcoin address for pool fee output (Bech32/Bech32m/Base58). |
 | `fallback_address` | `--fallback-address <addr>`| *(none)* | Optional payout address for 100% coinbase reward on cold start. |
+| `allow_non_standard_payouts` | `--allow-non-standard-payouts` | `false` | Permit non-standard miner payout `scriptPubKey`s in `SubmitShare.minerVouts`. |
+| `allow_multi_output_shares` | `--allow-multi-output-shares` | `false` | Allow multiple/`OP_RETURN` outputs in `SubmitShare.minerVouts`, unallocated sats, and unclamped downstream `coinbaseWeightNeed` (for trusted multi-output splits, `sl-tag`, or nested sub-pools). When `false`, shares must contain a single spendable output allocating all `unallocatedSats` and `coinbaseWeightNeed` is clamped to actual share weight so coinbase reserve growth stays PoW-bounded. |
 | `graffiti` | `--graffiti <text>` | *(none)* | Pool-level tag appended to template graffiti on open templates (`scriptSigLen == 0`). |
 | `loglevel` | `--loglevel <level>` | `info` | Log verbosity. |
 

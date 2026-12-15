@@ -2068,6 +2068,50 @@ void test_router_chain_guard_config() {
     std::cout << "  [✓] Router chain-guard and min-network-diff config verified" << std::endl;
 }
 
+void test_pool_multi_output_shares_config() {
+    std::cout << "[TEST] Running test_pool_multi_output_shares_config..." << std::endl;
+    std::string err;
+
+    // Default is false (anti-footgun: single full-allocation spendable output, clamped coinbaseWeightNeed)
+    {
+        stratum_local::PoolConfig cfg;
+        assert(!cfg.allow_multi_output_shares);
+        const char* argv[] = {"sl-pool", "--listen", "tcp://127.0.0.1:3333", "--upstream", "tcp://127.0.0.1:3332"};
+        assert(stratum_local::load_pool_config(5, const_cast<char**>(argv), cfg, err));
+        assert(!cfg.allow_multi_output_shares);
+    }
+
+    // CLI opt-in flag
+    {
+        stratum_local::PoolConfig cfg;
+        const char* argv[] = {
+            "sl-pool", "--listen", "tcp://127.0.0.1:3333", "--upstream", "tcp://127.0.0.1:3332",
+            "--allow-multi-output-shares"
+        };
+        assert(stratum_local::load_pool_config(6, const_cast<char**>(argv), cfg, err));
+        assert(cfg.allow_multi_output_shares);
+    }
+
+    // INI opt-in key
+    {
+        std::string conf_path = "/tmp/test_pool_multi_out.conf";
+        {
+            std::ofstream ofs(conf_path);
+            ofs << "[pool]\n"
+                << "listen=tcp://127.0.0.1:3333\n"
+                << "upstream=tcp://127.0.0.1:3332\n"
+                << "allow_multi_output_shares=1\n";
+        }
+        stratum_local::PoolConfig cfg;
+        const char* argv[] = {"sl-pool", "-c", conf_path.c_str()};
+        assert(stratum_local::load_pool_config(3, const_cast<char**>(argv), cfg, err));
+        assert(cfg.allow_multi_output_shares);
+        std::filesystem::remove(conf_path);
+    }
+
+    std::cout << "  [✓] pool allow_multi_output_shares config verified" << std::endl;
+}
+
 int main() {
     // Isolate unit tests from host user's ~/.sl configuration files
     ::setenv("HOME", "/tmp/stratum_local_test_nonexistent_home", 1);
@@ -2099,6 +2143,7 @@ int main() {
     test_template_interval_config();
     test_server_identity_and_agent_config();
     test_router_chain_guard_config();
+    test_pool_multi_output_shares_config();
 
     std::cout << "========================================" << std::endl;
     std::cout << " All Config Unit Tests PASSED!          " << std::endl;

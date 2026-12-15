@@ -880,6 +880,8 @@ bool handle_pool_param(
         config.pplns.fallback_address = val;
     } else if (key == "allownonstandardpayouts" || key == "allownonstandard" || key == "allowcustompayouts") {
         parse_bool_val(val, config.allow_non_standard_payouts);
+    } else if (key == "allowmultioutputshares" || key == "allowmultioutputs") {
+        parse_bool_val(val, config.allow_multi_output_shares);
     }
     return true;
 }
@@ -1324,6 +1326,9 @@ static constexpr const char* POOL_HELP_TEXT =
     "  --server-agent <string>      Server software banner string (default: sl-pool/" STRATUM_LOCAL_VERSION ")\n"
     "  --user-agent <string>        Upstream client user agent (default: sl-pool/" STRATUM_LOCAL_VERSION ")\n"
     "  --upstream-timeout <sec>     Upstream read-silence watchdog timeout in seconds (default: 90s, 0 to disable)\n"
+    "  --allow-non-standard-payouts Allow non-standard miner payout scripts (default: false, standard scripts only)\n"
+    "  --allow-multi-output-shares  Allow multiple/OP_RETURN miner outputs, unallocated sats, and\n"
+    "                               unclamped coinbaseWeightNeed (default: false, single full-allocation output)\n"
     "  --graffiti <text>            Coinbase graffiti tag for open block templates\n"
     "  --loglevel <level>           Log level: trace, debug, info, warn, error (default: info)\n"
     "  -v, --verbose                Verbose logging (alias for --loglevel debug)\n"

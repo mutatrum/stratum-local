@@ -146,6 +146,7 @@ struct PoolConfig {
     double vardiff_min_diff{1.0};
     uint32_t magic = 0xD9B4BEF9; // defaults to Bitcoin Mainnet
     bool allow_non_standard_payouts{false};
+    bool allow_multi_output_shares{false}; // false = single full-allocation spendable output per share & clamp coinbaseWeightNeed to actual share weight
     std::string graffiti;
     std::string state_file_path;
     bool reset_state{false}; // CLI-only: rename an unreadable or other-mode state file

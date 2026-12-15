@@ -412,9 +412,10 @@ void test_pool_pplns_onchain_payouts_e2e() {
         io_context.provider->getTimer().afterDelay(50 * kj::MILLISECONDS).wait(waitScope);
         assert(upstream_share_received);
         assert(upstream_received_vout_count == 4); // 1 finder output + 3 pool PPLNS outputs (Bob, Alice, Pool fee)
-        // The pool forwards the largest absolute need any miner reported on the
-        // job; this job did not fold, so the miner's value passes through.
-        assert(upstream_received_need == 30000);
+        // Default strict mode (allow_multi_output_shares == false) clamps the
+        // miner's inflated coinbaseWeightNeed (30000) to the actual assembled
+        // single-output coinbase weight so downstream cannot inflate reserve.
+        assert(upstream_received_need > 0 && upstream_received_need < 2000);
         assert(!upstream_received_extranonce.empty());
         std::cout << "  [PASS] Pool forwarded upstream-qualifying share with associative V_miner || V_pool ("
                   << upstream_received_vout_count << " outputs)!" << std::endl;
@@ -1107,11 +1108,196 @@ void test_pool_full_block_payouts_e2e() {
     pool->stop();
 }
 
+void test_pool_multi_output_shares_guard_e2e() {
+    std::cout << "[RUN] test_pool_multi_output_shares_guard_e2e..." << std::endl;
+
+    auto run_case = [](bool allow_multi_output_shares, uint16_t node_port, uint16_t pool_port) {
+        auto io_context = kj::setupAsyncIo();
+        auto& waitScope = io_context.waitScope;
+
+        stratum_local::StratumTcpServer node_server(node_port);
+        std::array<uint8_t, 32> easy_target;
+        easy_target.fill(0xff);
+        node_server.setNetworkTarget(easy_target);
+        node_server.setCurrentJob(makeJobBuffer(make_node_template_bytes(1, 312500000ULL, 0, 0x55)));
+
+        uint32_t upstream_received_need = 0;
+        uint16_t upstream_received_vout_count = 0;
+        node_server.setAsyncShareCallback([&](const stratum::capnp::SubmitShare::Reader& up_share,
+                                              std::shared_ptr<stratum_local::ClientSession>)
+                                              -> kj::Promise<stratum_local::StratumTcpServer::ShareResult> {
+            upstream_received_need = up_share.getCoinbaseWeightNeed();
+            upstream_received_vout_count = up_share.getMinerVoutCount();
+            return stratum_local::StratumTcpServer::ShareResult{
+                stratum::capnp::ShareStatus::ACCEPTED, "", false, std::nullopt};
+        });
+
+        auto node_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", node_port).wait(waitScope);
+        auto node_listener = node_addr->listen();
+        runServerAcceptLoop(*node_listener, node_server).detach([](kj::Exception&&) {});
+
+        stratum_local::PoolConfig pool_cfg;
+        pool_cfg.upstream_endpoint = stratum_local::Endpoint::parse("tcp://127.0.0.1:" + std::to_string(node_port));
+        pool_cfg.listen_endpoint = stratum_local::Endpoint::parse("tcp://127.0.0.1:" + std::to_string(pool_port));
+        pool_cfg.magic = 0xD9B4BEF9;
+        pool_cfg.allow_multi_output_shares = allow_multi_output_shares;
+        pool_cfg.vardiff.min_difficulty = 1e-6;
+        pool_cfg.vardiff.initial_difficulty = 1e-6;
+        pool_cfg.vardiff.target_share_interval_s = 0.0;
+        pool_cfg.vardiff.min_shares_for_retarget = 100;
+
+        auto pool = std::make_unique<stratum_local::StratumPool>(io_context, pool_cfg);
+        pool->start().detach([](kj::Exception&&) {});
+
+        for (int i = 0; i < 40 && !pool->isUpstreamConnected(); ++i) {
+            io_context.provider->getTimer().afterDelay(20 * kj::MILLISECONDS).wait(waitScope);
+        }
+        assert(pool->isUpstreamConnected());
+        node_server.setTargetForAll(1e-6, easy_target);
+        node_server.processPendingBroadcasts();
+        io_context.provider->getTimer().afterDelay(30 * kj::MILLISECONDS).wait(waitScope);
+
+        auto pool_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", pool_port).wait(waitScope);
+        auto miner = pool_addr->connect().wait(waitScope);
+
+        std::vector<uint8_t> miner_en;
+        {
+            ::capnp::MallocMessageBuilder reg_msg;
+            auto reg = reg_msg.initRoot<stratum::capnp::StratumMessage>().initRegisterRequest();
+            reg.setUserAgent("guard-test/1.0");
+            reg.setUserIdentity("guard-miner");
+            reg.setNominalHashRate(500000000000ULL);
+            writeFrame(*miner, reg_msg).wait(waitScope);
+
+            auto words = readFrame(*miner).wait(waitScope);
+            capnp::FlatArrayMessageReader reader(words);
+            auto en = reader.getRoot<stratum::capnp::StratumMessage>().getRegisterResponse().getSessionExtranonce();
+            miner_en.assign(en.begin(), en.end());
+        }
+        readFrame(*miner).wait(waitScope); // SetTarget
+        stratum_local::MiningJobData job_data;
+        {
+            auto words = readFrame(*miner).wait(waitScope);
+            capnp::FlatArrayMessageReader reader(words);
+            stratum_local::unpack_mining_job(
+                reader.getRoot<stratum::capnp::StratumMessage>().getMiningJob(), job_data);
+        }
+
+        std::vector<uint8_t> script_a(22, 0xaa);
+        script_a[0] = 0x00;
+        script_a[1] = 0x14;
+        std::vector<uint8_t> script_b(22, 0xbb);
+        script_b[0] = 0x00;
+        script_b[1] = 0x14;
+        std::vector<uint8_t> op_ret = {0x6a, 0x04, 't', 'e', 's', 't'};
+
+        const auto share_target = stratum_local::target_from_difficulty(1e-6);
+
+        auto submit_vouts = [&](uint8_t share_id, uint8_t en_tag,
+                                std::span<const uint8_t> vouts, uint16_t vout_count,
+                                uint32_t weight_need) {
+            std::vector<uint8_t> full_en = miner_en;
+            full_en.push_back(en_tag);
+            uint32_t nonce = mine_nonce_matching(job_data, full_en, vouts, vout_count, share_target, 1, true);
+            ::capnp::MallocMessageBuilder sub_msg;
+            auto sub = sub_msg.initRoot<stratum::capnp::StratumMessage>().initSubmitShare();
+            sub.setShareId(share_id);
+            sub.setJobId(job_data.job_id);
+            sub.setTargetId(1);
+            sub.setNonce(nonce);
+            sub.setNtime(job_data.ntime);
+            sub.setVersion(job_data.version);
+            sub.setMinerExtranonce(capnp::Data::Reader(full_en.data(), full_en.size()));
+            sub.setMinerVoutCount(vout_count);
+            sub.setMinerVouts(capnp::Data::Reader(vouts.data(), vouts.size()));
+            sub.setCoinbaseWeightNeed(weight_need);
+            writeFrame(*miner, sub_msg).wait(waitScope);
+
+            auto words = readFrame(*miner).wait(waitScope);
+            capnp::FlatArrayMessageReader reader(words);
+            auto sr = reader.getRoot<stratum::capnp::StratumMessage>().getShareResponse();
+            return std::make_pair(sr.getStatus(), std::string(sr.getReason().cStr()));
+        };
+
+        // Case 1: 1 spendable output + 1 OP_RETURN (2 outputs total)
+        {
+            uint8_t v1[64], v2[64];
+            size_t l1 = build_coinbase_output(v1, sizeof(v1), job_data.unallocated_sats, script_a.data(), script_a.size());
+            size_t l2 = build_coinbase_output(v2, sizeof(v2), 0, op_ret.data(), op_ret.size());
+            std::vector<uint8_t> combined(v1, v1 + l1);
+            combined.insert(combined.end(), v2, v2 + l2);
+            auto [status, reason] = submit_vouts(1, 0x01, combined, 2, 30000);
+            if (!allow_multi_output_shares) {
+                assert(status == stratum::capnp::ShareStatus::REJECTED);
+                assert(reason == "multi-output-prohibited");
+            } else {
+                assert(status == stratum::capnp::ShareStatus::ACCEPTED);
+                io_context.provider->getTimer().afterDelay(30 * kj::MILLISECONDS).wait(waitScope);
+                assert(upstream_received_vout_count == 2);
+                assert(upstream_received_need == 30000);
+            }
+        }
+
+        // Case 2: 2 spendable outputs splitting unallocatedSats
+        {
+            uint64_t half = job_data.unallocated_sats / 2;
+            uint8_t v1[64], v2[64];
+            size_t l1 = build_coinbase_output(v1, sizeof(v1), half, script_a.data(), script_a.size());
+            size_t l2 = build_coinbase_output(v2, sizeof(v2), job_data.unallocated_sats - half, script_b.data(), script_b.size());
+            std::vector<uint8_t> combined(v1, v1 + l1);
+            combined.insert(combined.end(), v2, v2 + l2);
+            auto [status, reason] = submit_vouts(2, 0x02, combined, 2, 30000);
+            if (!allow_multi_output_shares) {
+                assert(status == stratum::capnp::ShareStatus::REJECTED);
+                assert(reason == "multi-output-prohibited");
+            } else {
+                assert(status == stratum::capnp::ShareStatus::ACCEPTED);
+            }
+        }
+
+        // Case 3: 1 spendable output leaving sats unallocated
+        {
+            uint8_t v1[64];
+            size_t l1 = build_coinbase_output(v1, sizeof(v1), job_data.unallocated_sats - 1000, script_a.data(), script_a.size());
+            auto [status, reason] = submit_vouts(3, 0x03, std::span<const uint8_t>(v1, l1), 1, 30000);
+            if (!allow_multi_output_shares) {
+                assert(status == stratum::capnp::ShareStatus::REJECTED);
+                assert(reason == "unallocated-funds-prohibited");
+            } else {
+                assert(status == stratum::capnp::ShareStatus::ACCEPTED);
+            }
+        }
+
+        // Case 4: Valid single full-allocation output with inflated coinbaseWeightNeed
+        {
+            uint8_t v1[64];
+            size_t l1 = build_coinbase_output(v1, sizeof(v1), job_data.unallocated_sats, script_a.data(), script_a.size());
+            auto [status, reason] = submit_vouts(4, 0x04, std::span<const uint8_t>(v1, l1), 1, 30000);
+            assert(status == stratum::capnp::ShareStatus::ACCEPTED);
+            io_context.provider->getTimer().afterDelay(30 * kj::MILLISECONDS).wait(waitScope);
+            if (!allow_multi_output_shares) {
+                assert(upstream_received_vout_count == 1);
+                assert(upstream_received_need > 0 && upstream_received_need < 2000);
+            } else {
+                assert(upstream_received_need == 30000);
+            }
+        }
+
+        pool->stop();
+    };
+
+    run_case(false, 29828, 29829);
+    std::cout << "  [PASS] Default strict mode rejects multi-output/OP_RETURN/unallocated shares and clamps coinbaseWeightNeed!" << std::endl;
+    run_case(true, 29830, 29831);
+    std::cout << "  [PASS] Opt-in --allow-multi-output-shares permits multi-output/OP_RETURN/unallocated shares and unclamped coinbaseWeightNeed!" << std::endl;
+}
+
 int main() {
     test_pool_pplns_onchain_payouts_e2e();
     test_pool_vardiff_e2e();
     test_pool_job_history_and_upstream_response_e2e();
     test_pool_full_block_payouts_e2e();
+    test_pool_multi_output_shares_guard_e2e();
     std::cout << "\n>>> ALL STRATUM POOL TESTS PASSED! <<<\n" << std::endl;
     return 0;
 }

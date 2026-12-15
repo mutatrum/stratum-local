@@ -535,7 +535,7 @@ kj::Promise<StratumTcpServer::ShareResult> StratumPool::handleDownstreamShare(
         cached.downstream_job,
         session.get(),
         IntermediaryShareEvalOptions{
-            .allow_unallocated = true,
+            .allow_unallocated = m_config.allow_multi_output_shares,
             .allow_non_standard_payouts = m_config.allow_non_standard_payouts,
             .has_upstream_target = m_upstream.has_upstream_target,
             .upstream_target = m_upstream.upstream_target,
@@ -563,6 +563,14 @@ kj::Promise<StratumTcpServer::ShareResult> StratumPool::handleDownstreamShare(
         vouts_reader.size());
     uint16_t miner_vout_count = share.getMinerVoutCount();
 
+    if (!m_config.allow_multi_output_shares && miner_vout_count != 1) {
+        m_ledger.recordRejectedShare();
+        StratumTcpServer::ShareResult res;
+        res.status = stratum::capnp::ShareStatus::REJECTED;
+        res.reason = "multi-output-prohibited";
+        return kj::Promise<StratumTcpServer::ShareResult>(res);
+    }
+
     if (!m_ledger.validateShareVouts(miner_vouts, miner_vout_count)) {
         m_ledger.recordRejectedShare();
         StratumTcpServer::ShareResult res;
@@ -572,8 +580,17 @@ kj::Promise<StratumTcpServer::ShareResult> StratumPool::handleDownstreamShare(
     }
 
     // Keep the largest need any miner reported on this job, including miners
-    // whose shares are absorbed locally rather than forwarded.
-    const uint32_t reported_need = share.getCoinbaseWeightNeed();
+    // whose shares are absorbed locally rather than forwarded. By default
+    // (allow_multi_output_shares == false), clamp each share's reported need to
+    // its actual assembled coinbase weight so downstream clients cannot inflate
+    // upstream blockReservedWeight without PoW earning new PPLNS outputs.
+    const std::array<uint8_t, 32> witness_reserved{};
+    const uint32_t actual_share_wu = static_cast<uint32_t>(std::min<uint64_t>(
+        compute_coinbase_weight(eval.pow.legacy_coinbase.size(), witness_reserved),
+        MAX_BLOCK_RESERVED_WEIGHT));
+    const uint32_t reported_need = m_config.allow_multi_output_shares
+        ? share.getCoinbaseWeightNeed()
+        : actual_share_wu;
     uint32_t previous = cached.max_miner_need_wu->load(std::memory_order_relaxed);
     while (reported_need > previous &&
            !cached.max_miner_need_wu->compare_exchange_weak(

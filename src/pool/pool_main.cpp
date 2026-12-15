@@ -34,6 +34,9 @@ int main(int argc, char* argv[]) {
             if (!config.pplns.pool_fee_address.empty()) {
                 SL_LOG_STARTUP("  fee addr  : " << config.pplns.pool_fee_address);
             }
+            if (config.allow_multi_output_shares) {
+                SL_LOG_STARTUP("  multi-out : ALLOWED (trusted downstream / sub-pool mode)");
+            }
             return true;
         });
 }
