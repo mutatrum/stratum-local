@@ -68,11 +68,11 @@ Translators between Stratum Local and Stratum V1 map these rules directly to the
 | `coinbaseVersion` | `UInt32` | Transaction version in `coinb1` (4 bytes LE) | Prefix version | Coinbase transaction version (default `2`). |
 | `coinbaseSequence` | `UInt32` | Sequence in `coinb2` (4 bytes LE) | Suffix sequence | Consensus `nSequence` field of the coinbase input (default `0xFFFFFFFF`). |
 | `coinbaseLockTime` | `UInt32` | Locktime in `coinb2` (4 bytes LE) | Suffix locktime | Consensus `nLockTime` field of the coinbase transaction (default `0`). |
-| `scriptSigHead` | `Data` | Head of `coinb1` | Head of `coinbase_tx_prefix` | Mandatory BIP 34 block height push + optional upstream extranonce prefix (see [Section 4.3](#43-coinbase-splitting--reconstruction)). |
+| `scriptSigHead` | `Data` | Head of `coinb1` | Head of `coinbase_tx_prefix` | BIP 34 block height push (when BIP 34 is active) + optional upstream extranonce prefix; may be empty on pre-BIP 34 networks (see [Section 4.3](#43-coinbase-splitting--reconstruction)). |
 | `scriptSigTail` | `Data` | Head of `coinb2` scriptSig suffix | Tail of `coinbase_tx_prefix` | Optional trailing `scriptSig` bytes following `minerExtranonce || templateGraffiti || minerGraffiti`. |
 | `templateGraffiti` | `Data` | Static upstream tag | Static tag | Server, node, or upstream pool graffiti tag (e.g. `"/HomeNode/"`). |
 | `templateVoutCount` | `UInt16` | Output count in `coinb2` | Output count | Number of outputs serialized in `templateVouts`. |
-| `templateVouts` | `Data` | Serialized outputs in `coinb2` | Serialized outputs | Mandatory consensus outputs concatenated verbatim (SegWit commitment, server-configured payouts, or pool outputs). |
+| `templateVouts` | `Data` | Serialized outputs in `coinb2` | Serialized outputs | Server-mandated outputs concatenated verbatim (e.g. SegWit commitment, server-configured payouts, or pool outputs; may be empty when `templateVoutCount == 0`). |
 | `merklePath` | `Data` | `params[4]` (`merkle_branch` hex array) | `merkle_path` | Contiguous 32 × N byte buffer of intermediate transaction hashes in internal SHA256d order. |
 | `version` | `UInt32` | `params[5]` (`version` hex) in `mining.notify` | `version` | Base block header version (4 bytes, little-endian). |
 | `prevHash` | `Data` (32B LE) | `params[1]` (`prevhash` hex) in `mining.notify` | `prev_hash` (32 bytes) | Consensus wire order (LE). In SV1, pools transmit 8 32-bit big-endian words (see [Section 4.1](#41-byte-ordering--hash-reversal)). Governs consensus work invalidation. |

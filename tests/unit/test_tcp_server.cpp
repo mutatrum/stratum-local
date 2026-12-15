@@ -225,6 +225,8 @@ void test_stratum_server_6_layer_validation() {
     job.height = 840000;
     job.unallocated_sats = 312500000;
     job.script_sig_head = {0x03, 0x00, 0xd1, 0x0c};
+    job.template_vouts = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x6a};
+    job.template_vout_count = 1;
     job.graffiti_budget = 16;
     job.coinbase_weight_budget = 4000;
     job.root_context.emplace().max_coinbase_weight = 8000;
@@ -492,6 +494,84 @@ void test_stratum_server_6_layer_validation() {
             session_extranonce, easy_target, nullptr, nullptr);
         assert(res.status == stratum::capnp::ShareStatus::REJECTED);
         assert(res.reason == "invalid-scriptsig-length");
+    }
+
+    // Layer 4b: Pre-SegWit Open Mode (template_vout_count == 0) requires minerVoutCount >= 1
+    {
+        auto pre_segwit_job = job;
+        pre_segwit_job.job_id = 503;
+        pre_segwit_job.prev_hash.fill(0x22);
+        pre_segwit_job.template_vouts.clear();
+        pre_segwit_job.template_vout_count = 0;
+        pre_segwit_job.total_sats = 5000000000ULL;
+        pre_segwit_job.unallocated_sats = 5000000000ULL;
+        validator->upsertAndPruneJobs(pre_segwit_job);
+
+        // Zero miner outputs + zero template outputs -> rejected with empty-coinbase-vouts
+        auto msg_empty = make_share(503, valid_miner_en, pre_segwit_job.version, pre_segwit_job.ntime, 10);
+        auto res_empty = validator->validateShare(
+            msg_empty->getRoot<stratum::capnp::StratumMessage>().getSubmitShare(),
+            session_extranonce, easy_target, nullptr, nullptr);
+        assert(res_empty.status == stratum::capnp::ShareStatus::REJECTED);
+        assert(res_empty.reason == "empty-coinbase-vouts");
+
+        // template_vout_count == 0 with minerVoutCount == 0 and non-empty minerVouts -> unexpected-miner-vouts
+        {
+            auto msg_unexp = make_share(503, valid_miner_en, pre_segwit_job.version, pre_segwit_job.ntime, 12);
+            auto s_unexp = msg_unexp->getRoot<stratum::capnp::StratumMessage>().getSubmitShare();
+            const uint8_t junk[4] = {0xde, 0xad, 0xbe, 0xef};
+            s_unexp.setMinerVoutCount(0);
+            s_unexp.setMinerVouts(capnp::Data::Reader(junk, sizeof(junk)));
+            auto res_unexp = validator->validateShare(
+                msg_unexp->getRoot<stratum::capnp::StratumMessage>().getSubmitShare(),
+                session_extranonce, easy_target, nullptr, nullptr);
+            assert(res_unexp.status == stratum::capnp::ShareStatus::REJECTED);
+            assert(res_unexp.reason == "unexpected-miner-vouts");
+        }
+
+        // Adding 1 valid P2PKH miner output satisfies templateVoutCount + minerVoutCount >= 1
+        auto msg_paid = make_share(503, valid_miner_en, pre_segwit_job.version, pre_segwit_job.ntime, 11);
+        auto s_builder = msg_paid->getRoot<stratum::capnp::StratumMessage>().getSubmitShare();
+        std::vector<uint8_t> payout(34, 0);
+        uint64_t val = 5000000000ULL;
+        for (size_t b = 0; b < 8; ++b) {
+            payout[b] = static_cast<uint8_t>((val >> (8 * b)) & 0xFF);
+        }
+        payout[8] = 25;    // CompactSize scriptPubKey length (25 bytes)
+        payout[9] = 0x76;  // OP_DUP
+        payout[10] = 0xa9; // OP_HASH160
+        payout[11] = 0x14; // PUSH 20
+        for (size_t b = 0; b < 20; ++b) {
+            payout[12 + b] = 0x33;
+        }
+        payout[32] = 0x88; // OP_EQUALVERIFY
+        payout[33] = 0xac; // OP_CHECKSIG
+        s_builder.setMinerVoutCount(1);
+        s_builder.setMinerVouts(capnp::Data::Reader(payout.data(), payout.size()));
+        auto res_paid = validator->validateShare(
+            msg_paid->getRoot<stratum::capnp::StratumMessage>().getSubmitShare(),
+            session_extranonce, easy_target, nullptr, nullptr);
+        assert(res_paid.status == stratum::capnp::ShareStatus::ACCEPTED);
+    }
+
+    // Layer 2g: Empty scriptSigHead + 1-byte minerExtranonce in Open Mode -> invalid-scriptsig-length
+    {
+        auto pre_bip34_job = job;
+        pre_bip34_job.job_id = 504;
+        pre_bip34_job.prev_hash.fill(0x23);
+        pre_bip34_job.script_sig_len = 0;
+        pre_bip34_job.script_sig_head.clear();
+        pre_bip34_job.script_sig_tail.clear();
+        pre_bip34_job.template_graffiti.clear();
+        validator->upsertAndPruneJobs(pre_bip34_job);
+
+        const std::vector<uint8_t> one_byte_en = {0x01};
+        auto msg_1b = make_share(504, one_byte_en, pre_bip34_job.version, pre_bip34_job.ntime, 13);
+        auto res_1b = validator->validateShare(
+            msg_1b->getRoot<stratum::capnp::StratumMessage>().getSubmitShare(),
+            one_byte_en, easy_target, nullptr, nullptr);
+        assert(res_1b.status == stratum::capnp::ShareStatus::REJECTED);
+        assert(res_1b.reason == "invalid-scriptsig-length");
     }
 
     std::cout << "  [PASS] 6-layer protocol share validation & duplicate detection verified." << std::endl;

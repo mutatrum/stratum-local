@@ -232,26 +232,92 @@ void test_validate_mining_job() {
         assert(!MessageValidator::validateMiningJob(job, err));
     }
 
-    // 3. Empty scriptSigHead -> rejected
+    // 3. Empty scriptSigHead -> accepted (pre-BIP 34 networks) and roundtrips as NULL pointer
     {
         ::capnp::MallocMessageBuilder msg;
         auto job = msg.initRoot<stratum::capnp::MiningJob>();
         job.setPrevHash(::capnp::Data::Reader(valid_hash.data(), valid_hash.size()));
         job.setTemplateVouts(::capnp::Data::Reader(dummy_vouts, sizeof(dummy_vouts)));
+        job.setTemplateVoutCount(1);
+        job.setTxCount(1);
 
         std::string err;
-        assert(!MessageValidator::validateMiningJob(job, err));
+        MiningJobData jd;
+        assert(MessageValidator::validateMiningJob(job, jd, err));
+        assert(jd.script_sig_head.empty());
+
+        auto wire = serialize_mining_job(jd);
+        kj::ArrayPtr<const capnp::word> words(
+            reinterpret_cast<const capnp::word*>(wire.data()),
+            wire.size() / sizeof(capnp::word));
+        capnp::FlatArrayMessageReader reader(words);
+        auto roundtrip = reader.getRoot<stratum::capnp::StratumMessage>().getMiningJob();
+        assert(!roundtrip.hasScriptSigHead());
+        assert(MessageValidator::validateMiningJob(roundtrip, err));
+
+        // Explicit zero-length non-NULL scriptSigHead pointer is equivalent to NULL (BIP §1.1)
+        job.initScriptSigHead(0);
+        assert(job.hasScriptSigHead());
+        assert(job.getScriptSigHead().size() == 0);
+        MiningJobData jd_nonnull;
+        assert(MessageValidator::validateMiningJob(job, jd_nonnull, err));
+        assert(jd_nonnull.script_sig_head.empty());
     }
 
-    // 4. Empty templateVouts -> rejected
+    // 4. Empty templateVouts with templateVoutCount == 0 -> accepted (pre-SegWit Open Mode),
+    //    including with scriptSigTail present and via serialize_mining_job roundtrip;
+    //    empty templateVouts with templateVoutCount > 0 -> rejected.
     {
         ::capnp::MallocMessageBuilder msg;
         auto job = msg.initRoot<stratum::capnp::MiningJob>();
         job.setPrevHash(::capnp::Data::Reader(valid_hash.data(), valid_hash.size()));
         job.setScriptSigHead(::capnp::Data::Reader(dummy_head, sizeof(dummy_head)));
+        const uint8_t tail_bytes[2] = {0xaa, 0xbb};
+        job.setScriptSigTail(::capnp::Data::Reader(tail_bytes, sizeof(tail_bytes)));
+        job.setTxCount(1);
+        job.setTemplateVoutCount(0);
+        job.setTotalSats(5000000000ULL);
+        job.setUnallocatedSats(5000000000ULL);
 
         std::string err;
+        MiningJobData jd;
+        assert(MessageValidator::validateMiningJob(job, jd, err));
+        assert(jd.template_vout_count == 0);
+        assert(jd.template_vouts.empty());
+
+        auto wire = serialize_mining_job(jd);
+        kj::ArrayPtr<const capnp::word> words(
+            reinterpret_cast<const capnp::word*>(wire.data()),
+            wire.size() / sizeof(capnp::word));
+        capnp::FlatArrayMessageReader reader(words);
+        auto roundtrip = reader.getRoot<stratum::capnp::StratumMessage>().getMiningJob();
+        assert(!roundtrip.hasTemplateVouts());
+        assert(MessageValidator::validateMiningJob(roundtrip, err));
+
+        job.setTemplateVoutCount(1);
         assert(!MessageValidator::validateMiningJob(job, err));
+
+        // Explicit zero-length non-NULL templateVouts pointer allocated before scriptSigTail
+        // must be treated as equivalent to NULL and ignored by the Segment 0 ordering guard.
+        {
+            ::capnp::MallocMessageBuilder msg2;
+            auto job2 = msg2.initRoot<stratum::capnp::MiningJob>();
+            job2.setPrevHash(::capnp::Data::Reader(valid_hash.data(), valid_hash.size()));
+            job2.setScriptSigHead(::capnp::Data::Reader(dummy_head, sizeof(dummy_head)));
+            job2.initTemplateVouts(0);
+            job2.setScriptSigTail(::capnp::Data::Reader(tail_bytes, sizeof(tail_bytes)));
+            job2.setTxCount(1);
+            job2.setTemplateVoutCount(0);
+            job2.setTotalSats(5000000000ULL);
+            job2.setUnallocatedSats(5000000000ULL);
+            assert(job2.hasTemplateVouts());
+            assert(job2.getTemplateVouts().size() == 0);
+
+            MiningJobData jd2;
+            assert(MessageValidator::validateMiningJob(job2, jd2, err));
+            assert(jd2.template_vout_count == 0);
+            assert(jd2.template_vouts.empty());
+        }
     }
 
     // 5. Merkle path not multiple of 32 -> rejected
@@ -350,7 +416,7 @@ void test_validate_mining_job() {
         assert(err.find("512") != std::string::npos);
     }
 
-    // 11. templateVoutCount == 0 or mismatch with templateVouts bytes / value sum -> rejected
+    // 11. templateVoutCount mismatch with templateVouts bytes / value sum -> rejected
     {
         ::capnp::MallocMessageBuilder msg;
         auto job = msg.initRoot<stratum::capnp::MiningJob>();
@@ -358,7 +424,7 @@ void test_validate_mining_job() {
         job.setScriptSigHead(::capnp::Data::Reader(dummy_head, sizeof(dummy_head)));
         job.setTemplateVouts(::capnp::Data::Reader(dummy_vouts, sizeof(dummy_vouts)));
         job.setTxCount(1);
-        job.setTemplateVoutCount(0);
+        job.setTemplateVoutCount(0); // non-empty templateVouts with count 0
 
         std::string err;
         assert(!MessageValidator::validateMiningJob(job, err));

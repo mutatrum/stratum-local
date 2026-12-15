@@ -23,12 +23,12 @@ This glossary collects protocol-specific terms and field definitions introduced 
 * **`minerVouts`:** Contiguous byte buffer of serialized Bitcoin `TxOut`s constructed by the miner in `SubmitShare` paying custom miner payout addresses from the `unallocatedSats` allocation.
 * **`PrefixSlicer`:** The self-describing, prefix-free High-Bit extranonce partitioner allocating disjoint `sessionExtranonce` prefixes to downstream miners and intermediaries. Miners never decode the prefix.
 * **`scriptSig`:** The candidate coinbase transaction input script, assembled strictly by deterministic concatenation: `scriptSigHead || minerExtranonce || templateGraffiti || minerGraffiti || scriptSigTail`. Total length MUST be 2..100 bytes (consensus limit).
-* **`scriptSigHead`:** Server-controlled leading bytes of the candidate coinbase input `scriptSig`, containing the mandatory BIP 34 block height push and optionally an upstream extranonce prefix added by an intermediary.
+* **`scriptSigHead`:** Server-controlled leading bytes of the candidate coinbase input `scriptSig`, containing the BIP 34 block height push (when BIP 34 is active) and optionally an upstream extranonce prefix added by an intermediary (may be empty on pre-BIP 34 networks).
 * **`scriptSigLen`:** Required total scriptSig byte length (0 for Open Mode; 2..100 for Closed Mode).
 * **`scriptSigTail`:** Optional trailing bytes of the candidate coinbase input `scriptSig` following graffiti (empty when omitted).
 * **`sessionExtranonce`:** Opaque, unique extranonce prefix assigned to the worker in `RegisterResponse.sessionExtranonce`, prepended to the ASIC rolling counter in `SubmitShare.minerExtranonce`.
 * **`templateGraffiti`:** Server or node graffiti tag provided in `MiningJob.templateGraffiti` (e.g. `"/HomeNode/"`); intermediaries MAY append their own tag.
-* **`templateVouts`:** Contiguous byte buffer of serialized Bitcoin `TxOut`s provided by the server in `MiningJob` representing mandatory candidate block outputs (the BIP 141 SegWit commitment plus any server-configured payouts or intermediary fees).
+* **`templateVouts`:** Contiguous byte buffer of serialized Bitcoin `TxOut`s provided by the server in `MiningJob` representing server-mandated candidate block outputs (such as the BIP 141 SegWit commitment, server-configured payouts, or intermediary fees; may be empty when `templateVoutCount == 0` and miners supply at least one output).
 * **`totalSats`:** Total candidate block reward in satoshis (subsidy + transaction fees = `coinbasevalue`).
 * **`unallocatedSats`:** The satoshis left unassigned in `MiningJob.templateVouts` and available for miner payout outputs in `SubmitShare.minerVouts`. `0` selects server-managed payouts; `> 0` selects miner-managed payouts.
 * **`versionRollingMask`:** 32-bit mask in `MiningJob` designating which block header version bits the miner is permitted to roll in `SubmitShare.version` (BIP 323 extra-nonce bits and optional soft-fork signaling).

@@ -116,25 +116,14 @@ bool MessageValidator::validateMiningJob(
     const stratum::capnp::MiningJob::Reader& job,
     std::string& err) {
 
-    // 1. prevHash MUST be exactly 32 bytes
+    // prevHash MUST be exactly 32 bytes
     if (!job.hasPrevHash() || job.getPrevHash().size() != 32) {
         size_t sz = job.hasPrevHash() ? job.getPrevHash().size() : 0;
         err = "MiningJob prevHash must be exactly 32 bytes (got " + std::to_string(sz) + ")";
         return false;
     }
 
-    // 2. Mandatory consensus fields MUST NOT be null or empty
-    if (!job.hasScriptSigHead() || job.getScriptSigHead().size() == 0) {
-        err = "MiningJob scriptSigHead must not be empty";
-        return false;
-    }
-
-    if (!job.hasTemplateVouts() || job.getTemplateVouts().size() == 0) {
-        err = "MiningJob templateVouts must not be empty";
-        return false;
-    }
-
-    // 3. Merkle path length MUST be a multiple of 32 bytes and <= 512 bytes (0..16 branches)
+    // Merkle path length MUST be a multiple of 32 bytes and <= 512 bytes (0..16 branches)
     size_t merkle_branches = 0;
     if (job.hasMerklePath()) {
         auto mp = job.getMerklePath();
@@ -151,7 +140,7 @@ bool MessageValidator::validateMiningJob(
         merkle_branches = mp.size() / 32;
     }
 
-    // 4. txCount consistency: txCount >= 1 and merklePath branches == ceil(log2(txCount))
+    // txCount consistency: txCount >= 1 and merklePath branches == ceil(log2(txCount))
     const uint16_t tx_count = job.getTxCount();
     if (tx_count == 0) {
         err = "MiningJob txCount must be at least 1";
@@ -173,19 +162,16 @@ bool MessageValidator::validateMiningJob(
         }
     }
 
-    // 5. Reward balance: unallocatedSats <= totalSats
+    // Reward balance: unallocatedSats <= totalSats
     if (job.getUnallocatedSats() > job.getTotalSats()) {
         err = "MiningJob unallocatedSats (" + std::to_string(job.getUnallocatedSats())
             + ") exceeds totalSats (" + std::to_string(job.getTotalSats()) + ")";
         return false;
     }
 
-    // 5b. templateVoutCount > 0 and serialized templateVouts match declared count & value balance
+    // Serialized templateVouts match declared templateVoutCount & value balance
+    // (templateVoutCount == 0 is permitted when templateVouts is empty, e.g. pre-SegWit Open Mode)
     const uint16_t template_vout_count = job.getTemplateVoutCount();
-    if (template_vout_count == 0) {
-        err = "MiningJob templateVoutCount must be at least 1";
-        return false;
-    }
     {
         auto tv = job.getTemplateVouts();
         std::span<const uint8_t> tv_span(reinterpret_cast<const uint8_t*>(tv.begin()), tv.size());
@@ -233,7 +219,7 @@ bool MessageValidator::validateMiningJob(
         }
     }
 
-    // 6. scriptSig length bounds
+    // scriptSig length bounds
     size_t head_len = job.hasScriptSigHead() ? job.getScriptSigHead().size() : 0;
     size_t tg_len = job.hasTemplateGraffiti() ? job.getTemplateGraffiti().size() : 0;
     size_t tail_len = job.hasScriptSigTail() ? job.getScriptSigTail().size() : 0;
@@ -263,24 +249,26 @@ bool MessageValidator::validateMiningJob(
         }
     }
 
-    // 7. Segment 0 streaming order (BIP Section 1.1): non-empty scriptSig slices
-    // MUST precede templateVouts so constrained clients can stream templateVouts
-    // directly into SHA-256 without buffering it.
-    const auto vouts_addr = reinterpret_cast<uintptr_t>(job.getTemplateVouts().begin());
-    if (head_len > 0 &&
-        reinterpret_cast<uintptr_t>(job.getScriptSigHead().begin()) > vouts_addr) {
-        err = "MiningJob scriptSigHead must precede templateVouts in Segment 0";
-        return false;
-    }
-    if (tg_len > 0 &&
-        reinterpret_cast<uintptr_t>(job.getTemplateGraffiti().begin()) > vouts_addr) {
-        err = "MiningJob templateGraffiti must precede templateVouts in Segment 0";
-        return false;
-    }
-    if (tail_len > 0 &&
-        reinterpret_cast<uintptr_t>(job.getScriptSigTail().begin()) > vouts_addr) {
-        err = "MiningJob scriptSigTail must precede templateVouts in Segment 0";
-        return false;
+    // Segment 0 streaming order (BIP Section 1.1): when templateVouts is non-empty,
+    // non-empty scriptSig slices MUST precede templateVouts so constrained clients can
+    // stream templateVouts directly into SHA-256 without buffering it.
+    if (job.hasTemplateVouts() && job.getTemplateVouts().size() > 0) {
+        const auto vouts_addr = reinterpret_cast<uintptr_t>(job.getTemplateVouts().begin());
+        if (head_len > 0 &&
+            reinterpret_cast<uintptr_t>(job.getScriptSigHead().begin()) > vouts_addr) {
+            err = "MiningJob scriptSigHead must precede templateVouts in Segment 0";
+            return false;
+        }
+        if (tg_len > 0 &&
+            reinterpret_cast<uintptr_t>(job.getTemplateGraffiti().begin()) > vouts_addr) {
+            err = "MiningJob templateGraffiti must precede templateVouts in Segment 0";
+            return false;
+        }
+        if (tail_len > 0 &&
+            reinterpret_cast<uintptr_t>(job.getScriptSigTail().begin()) > vouts_addr) {
+            err = "MiningJob scriptSigTail must precede templateVouts in Segment 0";
+            return false;
+        }
     }
 
     return true;
@@ -368,14 +356,18 @@ void populate_mining_job_builder(
     out.setCoinbaseSequence(job.coinbase_sequence);
     out.setCoinbaseLockTime(job.coinbase_lock_time);
 
-    out.setScriptSigHead(capnp::Data::Reader(job.script_sig_head.data(), job.script_sig_head.size()));
+    if (!job.script_sig_head.empty()) {
+        out.setScriptSigHead(capnp::Data::Reader(job.script_sig_head.data(), job.script_sig_head.size()));
+    }
     if (!job.script_sig_tail.empty()) {
         out.setScriptSigTail(capnp::Data::Reader(job.script_sig_tail.data(), job.script_sig_tail.size()));
     }
     if (!job.template_graffiti.empty()) {
         out.setTemplateGraffiti(capnp::Data::Reader(job.template_graffiti.data(), job.template_graffiti.size()));
     }
-    out.setTemplateVouts(capnp::Data::Reader(job.template_vouts.data(), job.template_vouts.size()));
+    if (!job.template_vouts.empty()) {
+        out.setTemplateVouts(capnp::Data::Reader(job.template_vouts.data(), job.template_vouts.size()));
+    }
 
     if (!job.merkle_path.empty()) {
         out.setMerklePath(capnp::Data::Reader(

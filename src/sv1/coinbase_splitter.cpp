@@ -18,6 +18,17 @@ bool CoinbaseSplitter::split_job_to_coinb(
     out_split.coinb1.clear();
     out_split.coinb2.clear();
 
+    const size_t total_script_len = job.script_sig_head.size() + extranonce1_len + extranonce2_len +
+        job.template_graffiti.size() + miner_graffiti.size() + job.script_sig_tail.size();
+    if (total_script_len < 2 || total_script_len > MAX_SCRIPTSIG_LEN) {
+        return false;
+    }
+
+    const uint64_t total_vouts = static_cast<uint64_t>(miner_vout_count) + job.template_vout_count;
+    if (total_vouts == 0) {
+        return false;
+    }
+
     // 1. coinb1:
     // Version (4 bytes LE)
     out_split.coinb1.push_back(static_cast<uint8_t>(job.coinbase_version & 0xff));
@@ -34,7 +45,6 @@ bool CoinbaseSplitter::split_job_to_coinb(
     out_split.coinb1.insert(out_split.coinb1.end(), 4, 0xff);
 
     // scriptSig length: len(script_sig_head) + extranonce1_len + extranonce2_len + len(template_graffiti) + len(miner_graffiti) + len(script_sig_tail)
-    size_t total_script_len = job.script_sig_head.size() + extranonce1_len + extranonce2_len + job.template_graffiti.size() + miner_graffiti.size() + job.script_sig_tail.size();
     write_compact_size(total_script_len, out_split.coinb1);
 
     // script_sig_head
@@ -59,7 +69,6 @@ bool CoinbaseSplitter::split_job_to_coinb(
     out_split.coinb2.push_back(static_cast<uint8_t>((job.coinbase_sequence >> 24) & 0xff));
 
     // Vout count: miner_vout_count + template_vout_count
-    uint64_t total_vouts = static_cast<uint64_t>(miner_vout_count) + job.template_vout_count;
     write_compact_size(total_vouts, out_split.coinb2);
 
     // miner_vouts (if any)

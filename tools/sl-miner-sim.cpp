@@ -76,7 +76,8 @@ bool load_job(SessionState& state, const stratum::capnp::MiningJob::Reader& job)
         return false;
     }
 
-    auto& j = state.job;
+    JobState j;
+    j.target_difficulty = state.job.target_difficulty;
     j.job_id = validated.job_id;
     j.version = validated.version;
     j.ntime = validated.ntime;
@@ -96,7 +97,7 @@ bool load_job(SessionState& state, const stratum::capnp::MiningJob::Reader& job)
     j.unallocated_reward = validated.unallocated_sats;
     j.cb_weight_budget = validated.coinbase_weight_budget;
 
-    // Verify exact reward split (unallocatedSats + sum(templateVouts) == totalSats) before hashing.
+    // Verify reward balance (unallocatedSats + sum(templateVouts) <= totalSats) before hashing.
     uint64_t total_sats = validated.total_sats;
     uint64_t template_sum = 0;
     size_t offset = 0;
@@ -120,40 +121,45 @@ bool load_job(SessionState& state, const stratum::capnp::MiningJob::Reader& job)
     }
     if (offset != j.template_vouts.size() ||
         j.unallocated_reward > total_sats ||
-        j.unallocated_reward + template_sum != total_sats) {
+        template_sum > total_sats - j.unallocated_reward) {
         std::cerr << "[MINER ERROR] MiningJob reward invariant violated "
                   << "(unallocatedSats=" << j.unallocated_reward
                   << " + templateVouts=" << template_sum
-                  << " != totalSats=" << total_sats << "); refusing to hash" << std::endl;
+                  << " > totalSats=" << total_sats << "); refusing to hash" << std::endl;
         return false;
     }
 
-    state.miner_vouts.clear();
-    state.miner_vout_count = 0;
+    std::vector<uint8_t> miner_vouts;
+    uint16_t miner_vout_count = 0;
     if (j.unallocated_reward > 0) {
-        state.miner_vout_count = 1;
-        state.miner_vouts.resize(31);
+        miner_vout_count = 1;
+        miner_vouts.resize(31);
         for (size_t i = 0; i < 8; ++i) {
-            state.miner_vouts[i] = static_cast<uint8_t>((j.unallocated_reward >> (8 * i)) & 0xFF);
+            miner_vouts[i] = static_cast<uint8_t>((j.unallocated_reward >> (8 * i)) & 0xFF);
         }
-        state.miner_vouts[8] = 22; // CompactSize scriptPubKey length (22 bytes)
-        state.miner_vouts[9] = 0x00; // OP_0
-        state.miner_vouts[10] = 0x14; // PUSH 20
+        miner_vouts[8] = 22; // CompactSize scriptPubKey length (22 bytes)
+        miner_vouts[9] = 0x00; // OP_0
+        miner_vouts[10] = 0x14; // PUSH 20
         for (size_t i = 0; i < 20; ++i) {
-            state.miner_vouts[11 + i] = 0x42; // dummy pubkeyhash
+            miner_vouts[11 + i] = 0x42; // dummy pubkeyhash
         }
+    }
+    if (j.template_vout_count == 0 && miner_vout_count == 0) {
+        std::cerr << "[MINER ERROR] MiningJob has templateVoutCount=0 and no minerVouts to add; refusing to hash"
+                  << std::endl;
+        return false;
     }
 
     // Enforce Closed Mode (scriptSigLen > 0) and graffitiBudget:
     // Never send minerGraffiti in Closed Mode or when graffitiBudget == 0.
-    state.active_graffiti.clear();
+    std::vector<uint8_t> active_graffiti;
     if (j.script_sig_len == 0 && j.graffiti_budget > 0 && !state.configured_graffiti.empty()) {
         size_t max_graf = std::min<size_t>(state.configured_graffiti.size(), j.graffiti_budget);
         size_t base_script = j.script_sig_head.size() + j.script_sig_tail.size() +
                              j.template_graffiti.size() + state.extranonce.size();
         if (base_script < stratum_local::MAX_SCRIPTSIG_LEN) {
             max_graf = std::min(max_graf, stratum_local::MAX_SCRIPTSIG_LEN - base_script);
-            state.active_graffiti.assign(
+            active_graffiti.assign(
                 state.configured_graffiti.begin(),
                 state.configured_graffiti.begin() + static_cast<std::ptrdiff_t>(max_graf));
         }
@@ -162,44 +168,63 @@ bool load_job(SessionState& state, const stratum::capnp::MiningJob::Reader& job)
     // Closed mode fixes the scriptSig length: whatever is left after head, tail,
     // templateGraffiti, and active graffiti belongs to the miner's extranonce2.
     size_t fixed_len = j.script_sig_head.size() + j.script_sig_tail.size() +
-                       j.template_graffiti.size() + state.active_graffiti.size();
+                       j.template_graffiti.size() + active_graffiti.size();
+    uint8_t en2_len = 0;
+    std::vector<uint8_t> miner_en2;
     if (j.script_sig_len > 0) {
         if (j.script_sig_len <= fixed_len) {
             std::cerr << "[MINER ERROR] scriptSigLen " << static_cast<int>(j.script_sig_len)
                       << " leaves no extranonce2 space" << std::endl;
             return false;
         }
-        state.en2_len = static_cast<uint8_t>(j.script_sig_len - fixed_len);
-        if (state.en2_len < state.extranonce.size()) {
+        en2_len = static_cast<uint8_t>(j.script_sig_len - fixed_len);
+        if (en2_len < state.extranonce.size()) {
             std::cerr << "[MINER ERROR] scriptSigLen " << static_cast<int>(j.script_sig_len)
-                      << " leaves less space (" << static_cast<int>(state.en2_len)
+                      << " leaves less space (" << static_cast<int>(en2_len)
                       << "B) than sessionExtranonce (" << state.extranonce.size() << "B)" << std::endl;
             return false;
         }
-        state.miner_en2 = state.extranonce;
-        state.miner_en2.resize(state.en2_len, 0x00);
+        miner_en2 = state.extranonce;
+        miner_en2.resize(en2_len, 0x00);
     } else {
-        state.en2_len = 0;
-        state.miner_en2 = state.extranonce;
+        en2_len = 0;
+        miner_en2 = state.extranonce;
+        if (fixed_len + miner_en2.size() < 2) {
+            miner_en2.resize(2 - fixed_len, 0x00);
+        }
+        if (fixed_len + miner_en2.size() > stratum_local::MAX_SCRIPTSIG_LEN) {
+            std::cerr << "[MINER ERROR] Open mode scriptSig length "
+                      << (fixed_len + miner_en2.size())
+                      << " exceeds MAX_SCRIPTSIG_LEN (" << stratum_local::MAX_SCRIPTSIG_LEN << ")"
+                      << std::endl;
+            return false;
+        }
     }
 
     // (len(miner_extranonce) + len(miner_graffiti) + len(minerVouts) + ΔCompactSize(voutCount)) * 4 <= cb_weight_budget
     size_t vout_varint_delta = stratum_local::vout_count_varint_delta_bytes(
-        j.template_vout_count, state.miner_vout_count);
+        j.template_vout_count, miner_vout_count);
     size_t additions_wu =
-        (state.miner_en2.size() + state.active_graffiti.size() + state.miner_vouts.size() + vout_varint_delta) * 4;
+        (miner_en2.size() + active_graffiti.size() + miner_vouts.size() + vout_varint_delta) * 4;
     if (additions_wu > j.cb_weight_budget) {
         std::cerr << "[MINER ERROR] Candidate additions weight " << additions_wu
                   << " WU exceeds coinbaseWeightBudget " << j.cb_weight_budget << " WU" << std::endl;
         return false;
     }
 
-    std::cout << "[MINER] Received MiningJob: job_id=" << j.job_id
+    state.job = std::move(j);
+    state.miner_vouts = std::move(miner_vouts);
+    state.miner_vout_count = miner_vout_count;
+    state.active_graffiti = std::move(active_graffiti);
+    state.en2_len = en2_len;
+    state.miner_en2 = std::move(miner_en2);
+
+    std::cout << "[MINER] Received MiningJob: job_id=" << state.job.job_id
               << " height=" << job.getHeight()
-              << " merkle_branches=" << j.merkle_path.size()
-              << " unallocatedSats=" << j.unallocated_reward << " sats"
-              << " coinbaseWeightBudget=" << j.cb_weight_budget << " WU"
-              << " target_diff=" << j.target_difficulty << std::endl;
+              << " merkle_branches=" << state.job.merkle_path.size()
+              << " unallocatedSats=" << state.job.unallocated_reward << " sats"
+              << " coinbaseWeightBudget=" << state.job.cb_weight_budget << " WU"
+              << " target_diff=" << state.job.target_difficulty << std::endl;
     return true;
 }
 

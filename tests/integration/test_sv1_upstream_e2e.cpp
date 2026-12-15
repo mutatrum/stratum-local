@@ -1945,6 +1945,116 @@ void test_sv1_upstream_mixed_fleet_absorption_e2e() {
     bridge->stop();
 }
 
+void test_sv1_downstream_empty_template_vouts_guard_e2e() {
+    std::cout << "[RUN] test_sv1_downstream_empty_template_vouts_guard_e2e..." << std::endl;
+
+    auto io_context = kj::setupAsyncIo();
+    auto& waitScope = io_context.waitScope;
+
+    const uint16_t upstream_port = 29620;
+    const uint16_t sv1_listen_port = 29621;
+
+    stratum_local::StratumTcpServer upstream_server(upstream_port);
+    std::array<uint8_t, 32> easy_target;
+    easy_target.fill(0xff);
+    upstream_server.setNetworkTarget(easy_target);
+
+    // Construct a valid templateVoutCount == 0 job (pre-SegWit / miner-managed)
+    stratum_local::MiningJobData empty_vout_job;
+    empty_vout_job.job_id = 42;
+    empty_vout_job.height = 840000;
+    empty_vout_job.prev_hash.fill(0x22);
+    empty_vout_job.coinbase_version = 2;
+    empty_vout_job.coinbase_sequence = 0xfffffffe;
+    empty_vout_job.coinbase_lock_time = 0;
+    empty_vout_job.script_sig_head = stratum_local::encode_bip34_height(840000);
+    empty_vout_job.template_vout_count = 0;
+    empty_vout_job.template_vouts.clear();
+    empty_vout_job.total_sats = 312500000ULL;
+    empty_vout_job.unallocated_sats = 312500000ULL;
+    empty_vout_job.coinbase_weight_budget = 3000;
+    empty_vout_job.version = 0x20000000;
+    empty_vout_job.nbits = 0x207fffff;
+    empty_vout_job.ntime = 1710000000;
+    empty_vout_job.version_rolling_mask = 0x1fffe000;
+    upstream_server.setCurrentJob(makeJobBuffer(stratum_local::serialize_mining_job(empty_vout_job)));
+
+    std::atomic<int> upstream_shares{0};
+    upstream_server.setAsyncShareCallback([&](
+        const stratum::capnp::SubmitShare::Reader& share,
+        std::shared_ptr<stratum_local::ClientSession>) -> kj::Promise<stratum_local::StratumTcpServer::ShareResult> {
+        upstream_shares.fetch_add(1);
+        assert(share.getMinerVoutCount() == 1);
+        return stratum_local::StratumTcpServer::ShareResult{
+            stratum::capnp::ShareStatus::ACCEPTED, "", false, std::nullopt};
+    });
+
+    auto upstream_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", upstream_port).wait(waitScope);
+    auto upstream_rx = upstream_addr->listen();
+    runServerAcceptLoop(*upstream_rx, upstream_server).detach([](kj::Exception&&) {});
+
+    stratum_local::Sv1DownstreamConfig config;
+    config.upstream_host = "127.0.0.1";
+    config.upstream_port = upstream_port;
+    config.listen_endpoint = stratum_local::Endpoint::parse("tcp://127.0.0.1:" + std::to_string(sv1_listen_port));
+    config.extranonce2_size = 2;
+    config.initial_difficulty = 1e-30;
+
+    auto gateway = std::make_unique<stratum_local::Sv1DownstreamGateway>(io_context, config);
+    gateway->start().detach([](kj::Exception&&) {});
+    io_context.provider->getTimer().afterDelay(60 * kj::MILLISECONDS).wait(waitScope);
+
+    auto client_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", sv1_listen_port).wait(waitScope);
+
+    // 1. Client A has no valid payout address -> MUST NOT receive mining.notify, and submit MUST be rejected!
+    {
+        auto client_a = client_addr->connect().wait(waitScope);
+        std::string buf_a;
+        writeLine(*client_a, R"({"id": 1, "method": "mining.subscribe", "params": ["bitaxe/1.0"]})").wait(waitScope);
+        assert(readLine(*client_a, buf_a).wait(waitScope).find("\"result\":") != std::string::npos);
+        writeLine(*client_a, R"({"id": 2, "method": "mining.authorize", "params": ["worker_no_addr", "x"]})").wait(waitScope);
+        assert(readLine(*client_a, buf_a).wait(waitScope).find("\"result\":true") != std::string::npos);
+        // Should get set_difficulty, but NOT mining.notify
+        std::string diff_line = readLine(*client_a, buf_a).wait(waitScope);
+        assert(diff_line.find("mining.set_difficulty") != std::string::npos);
+
+        // Now submit a share against job 0000002a (42) directly: must be rejected with "Empty coinbase outputs"
+        writeLine(*client_a, R"({"id": 3, "method": "mining.submit", "params": ["worker_no_addr", "0000002a", "0001", "65ed2b80", "00000001"]})").wait(waitScope);
+        std::string resp = readLine(*client_a, buf_a).wait(waitScope);
+        assert(resp.find("\"method\":\"mining.notify\"") == std::string::npos);
+        assert(resp.find("\"result\":false") != std::string::npos);
+        assert(resp.find("Empty coinbase outputs") != std::string::npos);
+        assert(upstream_shares.load() == 0);
+    }
+
+    // 2. Client B authorizes with a valid payout address -> MUST receive mining.notify and share succeeds!
+    {
+        auto client_b = client_addr->connect().wait(waitScope);
+        std::string buf_b;
+        writeLine(*client_b, R"({"id": 1, "method": "mining.subscribe", "params": ["bitaxe/1.0"]})").wait(waitScope);
+        assert(readLine(*client_b, buf_b).wait(waitScope).find("\"result\":") != std::string::npos);
+        writeLine(*client_b, R"({"id": 2, "method": "mining.authorize", "params": ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.rig1", "x"]})").wait(waitScope);
+
+        bool got_notify = false;
+        std::string job_id_hex, ntime_hex;
+        for (int i = 0; i < 5 && !got_notify; ++i) {
+            std::string line = readLine(*client_b, buf_b).wait(waitScope);
+            stratum_local::Sv1Message msg;
+            if (stratum_local::Sv1Protocol::parse_line(line, msg) &&
+                msg.method == stratum_local::Sv1Method::NOTIFY) {
+                job_id_hex = msg.params[0];
+                ntime_hex = msg.params[7];
+                got_notify = true;
+            }
+        }
+        assert(got_notify);
+        assert(job_id_hex == "0000002a");
+    }
+
+    std::cout << "  [PASS] sl-sv1-listener skips 0-output notify and rejects 0-output submit while serving valid-payout clients!" << std::endl;
+    gateway->stop();
+}
+
 int main() {
     stratum_local::init_crypto();
     test_sv1_downstream_gateway_e2e();
@@ -1958,6 +2068,7 @@ int main() {
     test_sv1_listener_graffiti_e2e();
     test_sv1_upstream_closed_mode_invariants_e2e();
     test_sv1_upstream_mixed_fleet_absorption_e2e();
+    test_sv1_downstream_empty_template_vouts_guard_e2e();
     std::cout << "\n>>> ALL SV1 PROXY END-TO-END TESTS PASSED! <<<\n" << std::endl;
     return 0;
 }

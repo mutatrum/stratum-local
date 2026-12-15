@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 
 namespace stratum_local {
 
@@ -77,7 +78,7 @@ void build_gateway_miner_vouts(
     out_count = 1;
 }
 
-Sv1NotifyParams buildNotifyForJobAndPayout(
+std::optional<Sv1NotifyParams> buildNotifyForJobAndPayout(
     const MiningJobData& jd,
     uint8_t extranonce1_len,
     uint8_t en2_len,
@@ -90,8 +91,15 @@ Sv1NotifyParams buildNotifyForJobAndPayout(
         jd, payout_script, static_cast<size_t>(extranonce1_len) + en2_len,
         miner_graffiti, miner_vouts, miner_vout_count);
 
+    if (jd.template_vout_count == 0 && miner_vout_count == 0) {
+        return std::nullopt;
+    }
+
     Sv1CoinbaseSplit split;
-    CoinbaseSplitter::split_job_to_coinb(jd, extranonce1_len, en2_len, split, miner_vouts, miner_vout_count, miner_graffiti);
+    if (!CoinbaseSplitter::split_job_to_coinb(
+            jd, extranonce1_len, en2_len, split, miner_vouts, miner_vout_count, miner_graffiti)) {
+        return std::nullopt;
+    }
 
     std::array<uint8_t, 32> swapped_prevhash{};
     wire_prevhash_to_sv1(jd.prev_hash, swapped_prevhash);
@@ -452,9 +460,13 @@ void Sv1DownstreamGateway::handleUpstreamMessage(const stratum::capnp::StratumMe
             m_has_job = true;
 
             auto miner_graf = effectiveMinerGraffiti(jd);
-            m_current_notify = buildNotifyForJobAndPayout(
-                jd, extranonce1_len, en2_len, m_locked_payout_script, miner_graf);
-            m_current_notify.clean_jobs = clean_jobs;
+            if (auto built = buildNotifyForJobAndPayout(
+                    jd, extranonce1_len, en2_len, m_locked_payout_script, miner_graf)) {
+                m_current_notify = std::move(*built);
+                m_current_notify.clean_jobs = clean_jobs;
+            } else {
+                m_current_notify = {};
+            }
 
             uint32_t effective_server_mask = (jd.version_rolling_mask != 0)
                 ? jd.version_rolling_mask
@@ -494,13 +506,21 @@ void Sv1DownstreamGateway::handleUpstreamMessage(const stratum::capnp::StratumMe
                     std::to_string(sess_en1_len) + ":" + std::to_string(sess_en2_len);
                 auto it = notify_cache.find(cache_key);
                 if (it == notify_cache.end()) {
-                    Sv1NotifyParams sess_notify = buildNotifyForJobAndPayout(
+                    auto sess_notify = buildNotifyForJobAndPayout(
                         jd_copy, sess_en1_len, sess_en2_len, session->payout_script, miner_graf);
-                    sess_notify.clean_jobs = clean_jobs;
-                    auto msg_str = std::make_shared<const std::string>(Sv1Protocol::format_notify(sess_notify));
+                    std::shared_ptr<const std::string> msg_str;
+                    if (sess_notify) {
+                        sess_notify->clean_jobs = clean_jobs;
+                        msg_str = std::make_shared<const std::string>(Sv1Protocol::format_notify(*sess_notify));
+                    } else {
+                        SL_LOG_WARN("[JOB] Skipping SV1 notify for job " << job_id_log
+                                    << " (conn=" << sid << "): cannot construct valid coinbase");
+                    }
                     it = notify_cache.emplace(std::move(cache_key), std::move(msg_str)).first;
                 }
-                enqueueToClient(session, it->second);
+                if (it->second) {
+                    enqueueToClient(session, it->second);
+                }
             }
         }
 
@@ -997,11 +1017,15 @@ void Sv1DownstreamGateway::processClientLine(const std::shared_ptr<Sv1Session>& 
                 uint8_t extranonce1_len = static_cast<uint8_t>(session->extranonce1.size());
                 uint8_t en2_len = session->extranonce2_size;
                 auto miner_graf = effectiveMinerGraffiti(jd);
-                Sv1NotifyParams sess_notify = buildNotifyForJobAndPayout(
-                    jd, extranonce1_len, en2_len, session_payout_script, miner_graf);
-                sess_notify.clean_jobs = true;
-                notify_msg = std::make_shared<const std::string>(
-                    Sv1Protocol::format_notify(sess_notify));
+                if (auto sess_notify = buildNotifyForJobAndPayout(
+                        jd, extranonce1_len, en2_len, session_payout_script, miner_graf)) {
+                    sess_notify->clean_jobs = true;
+                    notify_msg = std::make_shared<const std::string>(
+                        Sv1Protocol::format_notify(*sess_notify));
+                } else {
+                    SL_LOG_WARN("[JOB] Skipping initial SV1 notify for job " << jd.job_id
+                                << " (conn=" << session->session_id << "): cannot construct valid coinbase");
+                }
             }
         }
         if (notify_msg) {
@@ -1252,6 +1276,17 @@ void Sv1DownstreamGateway::processClientLine(const std::shared_ptr<Sv1Session>& 
             build_gateway_miner_vouts(
                 jd, session->payout_script, miner_en.size(),
                 miner_graffiti, miner_vouts, miner_vout_count);
+        }
+
+        if (jd.template_vout_count == 0 && miner_vout_count == 0) {
+            reject_share(20, "Empty coinbase outputs");
+            return;
+        }
+        const size_t total_script_len = jd.script_sig_head.size() + miner_en.size() +
+            jd.template_graffiti.size() + miner_graffiti.size() + jd.script_sig_tail.size();
+        if (total_script_len < 2 || total_script_len > MAX_SCRIPTSIG_LEN) {
+            reject_share(20, "Invalid coinbase scriptSig length");
+            return;
         }
 
         auto pow = evaluate_share_pow(

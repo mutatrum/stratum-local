@@ -102,8 +102,7 @@ public:
      * Validates MiningJob wire fields.
      * Enforces:
      * - prevHash.size() == 32 (BIP Section 1.1)
-     * - !scriptSigHead.empty() (BIP Section 1.1 mandatory consensus field)
-     * - !templateVouts.empty() (BIP Section 1.1 mandatory consensus field)
+     * - templateVouts bytes match templateVoutCount (0 allowed when templateVouts is empty)
      * - merklePath.size() % 32 == 0 (BIP Section 1.1)
      * - txCount >= 1; if txCount == 1 then merklePath must be empty
      * - unallocatedSats <= totalSats

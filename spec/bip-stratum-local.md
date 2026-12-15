@@ -105,8 +105,8 @@ Every message across every transport is transmitted directly as an unpacked, sin
 * **Constrained receivers:** Constrained clients MUST NOT be required to allocate 1 MiB; they MAY enforce a smaller local receive cap `RX_MAX` and disconnect if `L > RX_MAX`, or hand-parse and stream large `Data` blobs directly from the transport.
 * **Ordinary job sizing:** Servers SHOULD keep ordinary jobs well below common path MTUs when UDP multicast is used ([Appendix A.1](#a1-optional-lan-broadcast-udp-multicast-stratum-localmcast)).
 * **TCP write coalescing & keepalives:** Following an `accepted` `RegisterResponse`, the server MAY coalesce the initial `SetTarget` and active `MiningJob` frames into a single TCP write. Implementations SHOULD enable TCP keepalives (`SO_KEEPALIVE`; on embedded lwIP stacks, `TCP_KEEPIDLE = 60`, `TCP_KEEPINTVL = 10`, `TCP_KEEPCNT = 3` are RECOMMENDED).
-* **Segment 0 blob ordering:** In `MiningJob`, senders MUST allocate any non-empty `scriptSigHead`, `templateGraffiti`, and `scriptSigTail` slices in Segment 0 at lower word offsets than `templateVouts` (and SHOULD allocate `merklePath` after `templateVouts`), and MUST NOT place `templateVouts` behind fields the client needs only after the coinbase digest. Receivers MAY stream `templateVouts` during a single pass over Segment 0 ([Section 2.2](#candidate-preparation-pre-hashing)).
-* **Null pointers & empty slices:** Senders serialize omitted or empty optional fields (`scriptSigTail`, `templateGraffiti`, `minerGraffiti`, `minerVouts`, `rejectReason`, `reason`) as 64-bit zero NULL pointers (`0x0000000000000000`). Receivers MUST treat NULL pointers and explicit zero-length `Data`/`Text` buffers identically as an empty byte slice (`[]`, length 0).
+* **Segment 0 blob ordering:** In `MiningJob`, when `templateVouts` is non-empty, senders MUST allocate any non-empty `scriptSigHead`, `templateGraffiti`, and `scriptSigTail` slices in Segment 0 at lower word offsets than `templateVouts` (and SHOULD allocate `merklePath` after `templateVouts`), and MUST NOT place `templateVouts` behind fields the client needs only after the coinbase digest. Receivers MAY stream `templateVouts` during a single pass over Segment 0 ([Section 2.2](#candidate-preparation-pre-hashing)).
+* **Null pointers & empty slices:** Senders serialize omitted or empty optional fields (`scriptSigHead`, `scriptSigTail`, `templateGraffiti`, `templateVouts`, `minerGraffiti`, `minerVouts`, `rejectReason`, `reason`) as 64-bit zero NULL pointers (`0x0000000000000000`). Receivers MUST treat NULL pointers and explicit zero-length `Data`/`Text` buffers identically as an empty byte slice (`[]`, length 0).
 * **Byte order & PoW comparison:** All scalar integers (`UInt8`, `UInt16`, `UInt32`, `UInt64`), 80-byte block header fields (`version`, `nbits`, `ntime`, `nonce`), `prevHash` (32 bytes), and `SetTarget.target` (32 bytes) are serialized in little-endian byte order. A share satisfies difficulty if and only if `SHA256d(header) ≤ target`, evaluated as 256-bit little-endian unsigned integers. Variable-length `Data` fields (`scriptSig` slices, serialized `TxOut`s, and concatenated 32-byte branch digests in `merklePath`) are transmitted in raw consensus / internal `SHA256d` byte order without byte reversal. Mandatory field presence and byte-length bounds are specified in [Appendix B.1](#b1-field-length-and-structural-bounds).
 
 > **Note:** Using identical framing starting at Word 0 across TCP, TLS, Unix sockets, UDP multicast, and WebSocket preserves 8-byte alignment from offset 0 with a single authoritative length field. `MAX_FRAME_SIZE` (1 MiB) accommodates elevated coinbase reservations up to the full `4,000,000 WU` block ceiling, while ordinary jobs under default `blockReservedWeight` (~8,000 WU) serialize to ~800-1,000 bytes. The schema defines only zero defaults so Cap'n Proto's wire XOR (`stored = value ⊕ schemaDefault`) leaves field bytes equal to logical consensus values verbatim for zero-copy fixed-offset reads.
@@ -185,14 +185,14 @@ struct MiningJob {
     coinbaseLockTime      @4 :UInt32;      # Coinbase transaction nLockTime (LE; e.g. 0)
 
     # scriptSig Template
-    scriptSigHead         @5 :Data;        # Mandatory BIP 34 block height push (+ upstream/session prefix)
+    scriptSigHead         @5 :Data;        # Leading scriptSig bytes (BIP 34 block height push when active, + upstream/session prefix)
     templateGraffiti      @6 :Data;        # Server/node graffiti tag (e.g. "/HomeNode/")
     scriptSigTail         @7 :Data;        # Optional trailing scriptSig bytes (coinb2 in closed mode)
 
     # Outputs Template
     templateVoutCount     @8 :UInt16;      # Number of serialized TxOuts in templateVouts
-    templateVouts         @9 :Data;        # Mandatory consensus outputs serialized verbatim as contiguous TxOuts
-                                           # (Contains SegWit commitment: OP_RETURN 0xaa21a9ed..., server-configured payouts)
+    templateVouts         @9 :Data;        # Server-supplied outputs serialized verbatim as contiguous TxOuts
+                                           # (e.g. SegWit commitment: OP_RETURN 0xaa21a9ed..., server-configured payouts)
 
     # --- Merkle Root Construction ---
     merklePath            @10 :Data;       # Contiguous concatenation of 32-byte intermediate transaction hashes in internal SHA256d order
@@ -209,7 +209,7 @@ struct MiningJob {
     height                @15 :UInt32;     # Block height being mined
     totalSats             @16 :UInt64;     # Total candidate block reward in satoshis (subsidy + fees = coinbasevalue)
     unallocatedSats       @17 :UInt64;     # Remaining satoshis available for miner's minerVouts
-                                           # (Invariant: unallocatedSats = totalSats - sum(templateVouts[i].nValue))
+                                           # (Invariant: unallocatedSats + sum(templateVouts[i].nValue) <= totalSats)
                                            # If 0: server manages payouts; miner submits no value-bearing minerVouts (0-sat OP_RETURN permitted within coinbaseWeightBudget)
                                            # If > 0: miner specifies minerVouts up to this budget
     txCount               @18 :UInt16;     # Total transactions in the candidate block, including the coinbase
@@ -352,7 +352,7 @@ Prior to loading work into the hashing engine, the miner validates job budgets (
 **Normative requirements:**
 * **Search-space partitioning:** Prepend `sessionExtranonce` ahead of any local rolling counter in `SubmitShare.minerExtranonce` ([Section 4.1](#41-wire-invariants)).
 * **Vanity graffiti:** Leave `minerGraffiti` empty when `graffitiBudget == 0`; otherwise keep `len(minerGraffiti) ≤ graffitiBudget`.
-* **Custom payout outputs:** When `unallocatedSats == 0` (server-managed payouts), omit value-bearing outputs (`∑ minerVouts[j].nValue == 0`; 0-sat `OP_RETURN` outputs remain permitted within `coinbaseWeightBudget`). When `unallocatedSats > 0` (miner-managed payouts), verify `unallocatedSats + ∑ templateVouts[i].nValue == totalSats` and construct `minerVouts` within `unallocatedSats`.
+* **Custom payout outputs:** When `unallocatedSats == 0` (server-managed payouts), omit value-bearing outputs (`∑ minerVouts[j].nValue == 0`; 0-sat `OP_RETURN` outputs remain permitted within `coinbaseWeightBudget`). When `unallocatedSats > 0` (miner-managed payouts), verify `unallocatedSats + ∑ templateVouts[i].nValue ≤ totalSats` and construct `minerVouts` within `unallocatedSats`.
 * **Weight budget & need:** Verify miner additions fit within `coinbaseWeightBudget` and compute the positive absolute `coinbaseWeightNeed` to report on `SubmitShare` ([Section 4.3](#43-resource-budgets)).
 * **Single-pass streaming (constrained devices):** A constrained miner MAY hold `minerExtranonce` fixed for a job (`sessionExtranonce` in Open Mode, or padded to `scriptSigLen` in Closed Mode) and stream `templateVouts` directly into incremental `SHA-256` in a single pass over Segment 0 ([Section 1.1](#11-framing-byte-order--null-semantics)), retaining only the 80-byte candidate header and its own `SubmitShare` fields.
 
@@ -444,6 +444,7 @@ To compute the coinbase transaction ID (`hash_0 = txid`) committed to Leaf 0 of 
 
 **Normative requirements:**
 * **Output concatenation order:** Outputs in `minerVouts` and `templateVouts` MUST be serialized as contiguous Bitcoin `TxOut` structures (`[8 bytes: nValue (UInt64 LE)] || [CompactSize: scriptPubKey length] || [scriptPubKey bytes]`) and concatenated in deterministic order: `TxOut_total = minerVouts || templateVouts`.
+* **Non-empty output set:** The combined coinbase output count MUST satisfy `templateVoutCount + minerVoutCount ≥ 1` (Bitcoin consensus requires every transaction to have at least one output). Clients MUST NOT hash a job if they cannot supply at least one output when `templateVoutCount == 0`, and servers MUST reject any `SubmitShare` with `templateVoutCount + minerVoutCount == 0` (`ShareStatus.rejected`, `reason = "empty-coinbase-vouts"`).
 * **CompactSize lengths:** All transaction length demarcations (`vin count`, `scriptSig length`, `vout count`, and individual `TxOut.scriptPubKey length`) MUST use standard Bitcoin CompactSize encoding (1 byte for `< 253`; 3 bytes LE for `253..65,535`; 5 bytes LE for `> 65,535`).
 * **Version, sequence, and locktime:** Clients MUST set coinbase `nVersion` to `MiningJob.coinbaseVersion`, input `nSequence` to `MiningJob.coinbaseSequence`, and `nLockTime` to `MiningJob.coinbaseLockTime`. Servers MUST populate these fields so candidate blocks satisfy active consensus rules on the target network.
 
@@ -495,7 +496,7 @@ scriptPubKey: OP_RETURN 0xaa21a9ed <32-byte witnessCommitment>
 ```
 
 **Normative requirements:**
-* The server MUST compute `witnessCommitment` from candidate mempool transactions and the node's 32-byte witness reserved value, and include the serialized `TxOut` in `templateVouts`.
+* When BIP 141 is active, the server MUST compute `witnessCommitment` from candidate mempool transactions and the node's 32-byte witness reserved value, and include the serialized `TxOut` in `templateVouts`.
 * Miners MUST include `templateVouts` verbatim without parsing transaction witness trees.
 
 #### 3.4 Merkle Root Derivation
@@ -536,7 +537,7 @@ The candidate coinbase `scriptSig` is formed by deterministic byte concatenation
 `scriptSig = scriptSigHead || minerExtranonce || templateGraffiti || minerGraffiti || scriptSigTail`
 
 **Normative requirements:**
-* **BIP 34 height push:** `scriptSigHead` MUST begin with a complete, self-contained BIP 34 height push.
+* **BIP 34 height push:** On networks where BIP 34 is active, `scriptSigHead` MUST begin with a complete, self-contained BIP 34 height push. On networks where BIP 34 is not active, `scriptSigHead` MAY be empty provided the assembled `scriptSig` still satisfies the `2..100` byte consensus length bound.
 * **Open Mode sigop wrapper:** Root template servers in Open Mode SHOULD append a script push header immediately after the BIP 34 height push in `scriptSigHead` (such as `0x53 0x4c 0xff`, i.e., `OP_3` followed by `OP_PUSHDATA1 255` `"SL\xff"`).
 * **`scriptSigLen` bounds:** A server MUST set `MiningJob.scriptSigLen` to either `0` (Open Mode) or an integer in `2..100` (Closed Mode); any other value is invalid and clients MUST NOT hash the job.
 * **Open Mode (`scriptSigLen == 0`):**
@@ -608,8 +609,8 @@ Every `MiningJob` specifies resource budgets bounding downstream miner additions
 
 **Normative requirements:**
 * **Reward balance (`unallocatedSats`):**
-  * The server MUST ensure `unallocatedSats = totalSats - ∑ templateVouts[i].nValue`.
-  * Miners supporting custom payouts MUST parse `templateVouts` (via `templateVoutCount`), verify `unallocatedSats ≤ totalSats` and `unallocatedSats + ∑ templateVouts[i].nValue == totalSats`, and MUST NOT hash the job on mismatch.
+  * The server MUST ensure `unallocatedSats + ∑ templateVouts[i].nValue ≤ totalSats`.
+  * Miners supporting custom payouts MUST parse `templateVouts` (via `templateVoutCount`), verify `unallocatedSats ≤ totalSats` and `unallocatedSats + ∑ templateVouts[i].nValue ≤ totalSats`, and MUST NOT hash the job on overflow. A miner MAY additionally warn or refuse a job where `unallocatedSats + ∑ templateVouts[i].nValue < totalSats` if its local policy prohibits burning unclaimed block reward.
   * When `unallocatedSats == 0` (server-managed payouts), `minerVouts` MUST carry zero value (`∑ minerVouts[j].nValue == 0`; miners without 0-sat `OP_RETURN` additions leave `minerVoutCount = 0`).
   * When `unallocatedSats > 0` (miner-managed payouts), the miner MAY claim up to `unallocatedSats` (`∑ minerVouts[j].nValue ≤ unallocatedSats`).
 * **Coinbase weight budget (`coinbaseWeightBudget`):**
@@ -852,7 +853,7 @@ Implementations MAY support a binary WebSocket transport (RFC 6455) for browser 
 ### B.1 Field Length and Structural Bounds
 
 **Normative requirements:**
-* **Mandatory presence:** `MiningJob.scriptSigHead`, `MiningJob.templateVouts`, `MiningJob.prevHash`, and `SetTarget.target` MUST NOT be null or empty. `MiningJob.merklePath` MAY be null or empty only for coinbase-only blocks where `txCount == 1`.
+* **Mandatory presence:** `MiningJob.prevHash` and `SetTarget.target` MUST NOT be null or empty. `MiningJob.merklePath` MAY be null or empty only for coinbase-only blocks where `txCount == 1`. `MiningJob.templateVouts` MAY be null or empty only when `templateVoutCount == 0` (for example, pre-SegWit Open Mode templates without server-configured payouts).
 * **UTF-8 & byte lengths:** All bounds in the table below are byte lengths, not character counts. `Text` fields MUST be valid UTF-8; receivers MAY replace invalid sequences with U+FFFD.
 * **Enforcement:** Senders MUST NOT exceed the bounds below, and receivers MUST enforce the specified violation behavior rather than allocate unbounded buffers.
 * **`txCount` & `merklePath` consistency:** Receivers MUST reject a `MiningJob` whose `merklePath` branch count is inconsistent with `txCount` (a tree with `txCount` leaves has `ceil(log2(txCount))` branch levels, allowing for Bitcoin's duplicate-last-hash rule).
@@ -869,10 +870,10 @@ Implementations MAY support a binary WebSocket transport (RFC 6455) for browser 
 | `SubmitShare.minerGraffiti` (`Data`) | 0..255 bytes | Reject when `len > MiningJob.graffitiBudget` (`reason = "graffiti-budget-exceeded"`). |
 | `MiningJob.prevHash` (`Data`) | Exactly 32 bytes | Reject the `MiningJob` if `len != 32`. |
 | `SetTarget.target` (`Data`) | Exactly 32 bytes | Reject the `SetTarget` if `len != 32`. |
-| `MiningJob.scriptSigHead` / `templateGraffiti` / `scriptSigTail` (`Data`) | `scriptSigHead` non-empty; combined with miner fields, total `scriptSig` MUST be 2..100 bytes | Do not hash the job. |
+| `MiningJob.scriptSigHead` / `templateGraffiti` / `scriptSigTail` (`Data`) | Static parts ≤ 100 bytes; combined with miner fields, total `scriptSig` MUST be 2..100 bytes | Do not hash the job. |
 | `MiningJob.txCount` (`UInt16`) | 1..65,535 (covers every consensus-valid 4 MW block) | Reject the `MiningJob` if `0`. |
 | `MiningJob.merklePath` (`Data`) | 0..512 bytes (0..16 × 32 bytes; exact multiple of 32) | Reject the `MiningJob`. |
-| `MiningJob.templateVoutCount`, `SubmitShare.minerVoutCount` (`UInt16`) | 0..65,535 (`templateVouts` non-empty) | Reject when the serialized `TxOut` bytes do not match the declared count. |
+| `MiningJob.templateVoutCount`, `SubmitShare.minerVoutCount` (`UInt16`) | 0..65,535; combined `templateVoutCount + minerVoutCount ≥ 1` on `SubmitShare` | Reject `MiningJob` when serialized `templateVouts` bytes do not match `templateVoutCount`; reject `SubmitShare` with `reason = "empty-coinbase-vouts"` when `templateVoutCount + minerVoutCount == 0`. |
 | `SubmitShare.coinbaseWeightNeed` (`UInt32`) | 1..4,000,000 WU | Reject the frame and close the connection (out-of-spec wire value). |
 
 > **Note:** `txCount` counts every transaction in the candidate block, including the coinbase at index 0. For a coinbase-only block, `txCount == 1` and `merklePath` is empty.
@@ -907,10 +908,11 @@ Implementations MAY support a binary WebSocket transport (RFC 6455) for browser 
 | `rejected` | `"dust-output"` | Coinbase & Budgets | Miner payout output value is below the dust threshold for its script type. |
 | `rejected` | `"payout-output-size-mismatch"` | Coinbase & Budgets | Serialized `minerVouts` byte length does not match parsed `minerVoutCount` outputs. |
 | `rejected` | `"reward-overclaim"` | Coinbase & Budgets | Sum of miner output values exceeds `MiningJob.unallocatedSats`. |
-| `rejected` | `"script0-prohibited"` | Coinbase & Budgets | Output `scriptPubKey` has zero length (unspendable/burn). |
+| `rejected` | `"script0-prohibited"` | Coinbase & Budgets | Output `scriptPubKey` has zero length (anyone-can-spend). |
 | `rejected` | `"invalid-scriptsig-length"` | Coinbase & Budgets | Candidate coinbase `scriptSig` length violates consensus bounds (2..100 bytes in Open Mode) or does not match `MiningJob.scriptSigLen` (Closed Mode). |
 | `rejected` | `"unallocated-funds-prohibited"` | Coinbase & Budgets | Miner claimed less than `unallocatedSats` on a server enforcing full payout allocation. |
 | `rejected` | `"unexpected-miner-vouts"` | Coinbase & Budgets | `minerVoutCount == 0` but `minerVouts` buffer is non-empty. |
+| `rejected` | `"empty-coinbase-vouts"` | Coinbase & Budgets | Combined coinbase output count is zero (`templateVoutCount + minerVoutCount == 0`). |
 | `rejected` | `"consensus-invalid"` | Consensus & Upstream Relay | Candidate block fails consensus pre-validation (`checkBlock(checkPow = false)`). |
 | `rejected` | `"pool-rejected"` | Consensus & Upstream Relay | Upstream pool rejected the share without a more specific standard code. |
 | `rejected` | `"upstream-disconnected"` | Consensus & Upstream Relay | Upstream pool connection lost while forwarding share. |

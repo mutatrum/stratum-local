@@ -193,6 +193,10 @@ CoreShareValidationResult validate_share_core(
     auto miner_vouts_capnp = share.getMinerVouts();
     std::span<const uint8_t> miner_vouts(
         reinterpret_cast<const uint8_t*>(miner_vouts_capnp.begin()), miner_vouts_capnp.size());
+    if (miner_vout_count == 0 && miner_vouts.empty() && job.template_vout_count == 0) {
+        return reject("empty-coinbase-vouts",
+                      "templateVoutCount + minerVoutCount must be at least 1");
+    }
     const uint64_t unallocated_reward = job.unallocated_sats;
 
     bool payout_cached = false;

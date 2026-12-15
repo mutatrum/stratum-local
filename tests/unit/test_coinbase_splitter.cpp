@@ -183,6 +183,11 @@ static void test_split_and_assemble_with_miner_graffiti() {
     job.script_sig_head.push_back(0x42);
     job.template_graffiti = {'/', 'P', 'o', 'o', 'l', '/'};
     job.script_sig_tail = {0xAA, 0xBB};
+    job.template_vouts = {
+        0x00, 0xe1, 0xf5, 0x05, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x51
+    };
+    job.template_vout_count = 1;
 
     std::vector<uint8_t> miner_graffiti = {'/', 'B', 'i', 't', 'a', 'x', 'e', '/'};
 
@@ -334,10 +339,59 @@ static void test_bip34_height_decoding() {
     }
 }
 
+static void test_split_job_bounds_and_zero_vouts() {
+    MiningJobData job;
+    job.coinbase_version = 2;
+    job.coinbase_sequence = 0xFFFFFFFE;
+    job.coinbase_lock_time = 0;
+    job.script_sig_head = encode_bip34_height(840001);
+    job.template_vout_count = 0;
+    job.template_vouts.clear();
+
+    // 0 total outputs must be rejected
+    {
+        Sv1CoinbaseSplit split;
+        assert(!CoinbaseSplitter::split_job_to_coinb(job, 2, 2, split));
+        assert(split.coinb1.empty() && split.coinb2.empty());
+    }
+
+    // 0 template outputs + 1 miner output must succeed
+    {
+        std::vector<uint8_t> miner_vout = {
+            0x00, 0xe1, 0xf5, 0x05, 0x00, 0x00, 0x00, 0x00,
+            0x01, 0x51
+        };
+        Sv1CoinbaseSplit split;
+        assert(CoinbaseSplitter::split_job_to_coinb(job, 2, 2, split, miner_vout, 1));
+        assert(!split.coinb1.empty() && !split.coinb2.empty());
+    }
+
+    // scriptSig length < 2 must be rejected
+    {
+        MiningJobData tiny = job;
+        tiny.script_sig_head.clear();
+        tiny.template_vouts = {0x00, 0xe1, 0xf5, 0x05, 0x00, 0x00, 0x00, 0x00, 0x01, 0x51};
+        tiny.template_vout_count = 1;
+        Sv1CoinbaseSplit split;
+        assert(!CoinbaseSplitter::split_job_to_coinb(tiny, 1, 0, split));
+    }
+
+    // scriptSig length > MAX_SCRIPTSIG_LEN must be rejected
+    {
+        MiningJobData huge = job;
+        huge.script_sig_head.assign(MAX_SCRIPTSIG_LEN, 0x42);
+        huge.template_vouts = {0x00, 0xe1, 0xf5, 0x05, 0x00, 0x00, 0x00, 0x00, 0x01, 0x51};
+        huge.template_vout_count = 1;
+        Sv1CoinbaseSplit split;
+        assert(!CoinbaseSplitter::split_job_to_coinb(huge, 1, 0, split));
+    }
+}
+
 int main() {
     std::cout << "Running CoinbaseSplitter and SV1 translation tests..." << std::endl;
     test_split_and_assemble_mode_a();
     test_split_and_assemble_with_miner_graffiti();
+    test_split_job_bounds_and_zero_vouts();
     test_parse_mode_b();
     test_parse_mode_b_scriptsig_bounds();
     test_bip34_height_decoding();

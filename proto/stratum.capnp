@@ -62,14 +62,14 @@ struct MiningJob {
     coinbaseLockTime      @4 :UInt32;      # Coinbase transaction nLockTime (LE; e.g. 0)
 
     # scriptSig Template
-    scriptSigHead         @5 :Data;        # Mandatory BIP 34 block height push (+ upstream/session prefix)
+    scriptSigHead         @5 :Data;        # Leading scriptSig bytes (BIP 34 block height push when active, + upstream/session prefix)
     templateGraffiti      @6 :Data;        # Server/node graffiti tag (e.g. "/HomeNode/")
     scriptSigTail         @7 :Data;        # Optional trailing scriptSig bytes (coinb2 in closed mode)
 
     # Outputs Template
     templateVoutCount     @8 :UInt16;      # Number of serialized TxOuts in templateVouts
-    templateVouts         @9 :Data;        # Mandatory consensus outputs serialized verbatim as contiguous TxOuts
-                                           # (Contains SegWit commitment: OP_RETURN 0xaa21a9ed..., server-configured payouts)
+    templateVouts         @9 :Data;        # Server-supplied outputs serialized verbatim as contiguous TxOuts
+                                           # (e.g. SegWit commitment: OP_RETURN 0xaa21a9ed..., server-configured payouts)
 
     # --- Merkle Root Construction ---
     merklePath            @10 :Data;       # Contiguous concatenation of 32-byte intermediate transaction hashes in internal SHA256d order
@@ -86,7 +86,7 @@ struct MiningJob {
     height                @15 :UInt32;     # Block height being mined
     totalSats             @16 :UInt64;     # Total candidate block reward in satoshis (subsidy + fees = coinbasevalue)
     unallocatedSats       @17 :UInt64;     # Remaining satoshis available for miner's minerVouts
-                                           # (Invariant: unallocatedSats = totalSats - sum(templateVouts[i].nValue))
+                                           # (Invariant: unallocatedSats + sum(templateVouts[i].nValue) <= totalSats)
                                            # If 0: server manages payouts; miner submits empty minerVouts or 0-sat OP_RETURN output(s)
                                            # If > 0: miner specifies minerVouts up to this budget
     txCount               @18 :UInt16;     # Total transactions in the candidate block, including the coinbase
