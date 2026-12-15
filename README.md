@@ -207,6 +207,7 @@ Thread multicast removes per-miner job transfers outright. BLE broadcast scales 
 
 ## Acknowledgments
 
+* [Rearden](https://github.com/rearden) ([rbitcoin](https://github.com/rbitcoin-org/rbitcoin/)) for the relentless review process on the Stratum Local integration PR.
 * [Eric Voskuil](https://github.com/evoskuil) ([Libbitcoin](https://github.com/libbitcoin)) for detailed protocol specification review and design feedback.
 * [kravens](https://github.com/kravens) (first external contributor to `stratum-local`) for FD-exhaustion, SV1, and duplicate-filter hardening.
 * [Georges760](https://github.com/Georges760) (first external contributor to `stratum-local-rs`) for generic hardware SHA-256 accelerator support.
