@@ -364,6 +364,22 @@ void test_sld_inproc_chain_e2e() {
         miner_en.push_back(0x01);
         miner_en.push_back(0x02);
 
+        std::vector<uint8_t> miner_vouts;
+        uint16_t miner_vout_count = 0;
+        if (received_job.unallocated_sats > 0) {
+            miner_vout_count = 1;
+            miner_vouts.resize(31, 0);
+            for (size_t b = 0; b < 8; ++b) {
+                miner_vouts[b] = static_cast<uint8_t>((received_job.unallocated_sats >> (8 * b)) & 0xFF);
+            }
+            miner_vouts[8] = 22;
+            miner_vouts[9] = 0x00;
+            miner_vouts[10] = 0x14;
+            for (size_t b = 0; b < 20; ++b) {
+                miner_vouts[11 + b] = 0x42;
+            }
+        }
+
         auto leg_cb = assemble_legacy_coinbase(
             received_job.coinbase_version,
             received_job.script_sig_head,
@@ -371,8 +387,8 @@ void test_sld_inproc_chain_e2e() {
             miner_en,
             received_job.template_graffiti,
             {},
-            {},
-            0,
+            miner_vouts,
+            miner_vout_count,
             received_job.template_vouts,
             received_job.template_vout_count,
             received_job.coinbase_sequence,
@@ -401,6 +417,10 @@ void test_sld_inproc_chain_e2e() {
         sh.setShareId(9);
         sh.setJobId(received_job.job_id);
         sh.setMinerExtranonce(capnp::Data::Reader(miner_en.data(), miner_en.size()));
+        sh.setMinerVoutCount(miner_vout_count);
+        if (!miner_vouts.empty()) {
+            sh.setMinerVouts(capnp::Data::Reader(miner_vouts.data(), miner_vouts.size()));
+        }
         sh.setNonce(winning_nonce);
         sh.setNtime(received_job.ntime);
         sh.setVersion(received_job.version);
