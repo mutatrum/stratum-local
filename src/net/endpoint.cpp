@@ -4,11 +4,18 @@
 #include "stratum-local/logging.h"
 
 #include <kj/debug.h>
-#include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstddef>
+#include <cstring>
 #include <filesystem>
+#include <stdexcept>
 
 #ifdef STRATUM_LOCAL_ENABLE_TLS
 #include <kj/compat/tls.h>
@@ -324,6 +331,76 @@ kj::Promise<kj::Own<kj::AsyncIoStream>> Endpoint::connect(kj::AsyncIoContext& co
     });
 }
 
+namespace {
+
+kj::Own<kj::ConnectionReceiver> create_unix_listener(
+    kj::LowLevelAsyncIoProvider& low_level,
+    const std::string& sock_path) {
+    struct sockaddr_un addr{};
+    if (sock_path.size() >= sizeof(addr.sun_path)) {
+        throw std::runtime_error("Unix socket path too long: " + sock_path);
+    }
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, sock_path.data(), sock_path.size() + 1);
+
+#if defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
+    int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+#else
+    int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd >= 0) {
+        ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        int flags = ::fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) {
+            ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        }
+    }
+#endif
+    if (fd < 0) {
+        throw std::runtime_error(
+            "socket(AF_UNIX) failed for " + sock_path + ": " + std::strerror(errno));
+    }
+
+    const socklen_t addr_len =
+        static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + sock_path.size() + 1);
+    if (::bind(fd, reinterpret_cast<struct sockaddr*>(&addr), addr_len) != 0) {
+        const int err = errno;
+        ::close(fd);
+        throw std::runtime_error(
+            "bind(" + sock_path + ") failed: " + std::strerror(err));
+    }
+
+    // Apply owner/group permissions (BIP Appendix A.2) before listen() so no peer
+    // can connect or be queued while the socket still has default umask permissions,
+    // and verify the path is still a socket rather than a replacement symlink.
+    struct stat st{};
+    const int lstat_rc = ::lstat(sock_path.c_str(), &st);
+    if (lstat_rc != 0 || !S_ISSOCK(st.st_mode)) {
+        const int err = (lstat_rc != 0) ? errno : EEXIST;
+        ::close(fd);
+        throw std::runtime_error(
+            "Unix socket path changed before chmod(" + sock_path + "): " + std::strerror(err));
+    }
+    if (::chmod(sock_path.c_str(), 0660) != 0) {
+        const int err = errno;
+        ::unlink(sock_path.c_str());
+        ::close(fd);
+        throw std::runtime_error(
+            "chmod(" + sock_path + ", 0660) failed: " + std::strerror(err));
+    }
+
+    if (::listen(fd, SOMAXCONN) != 0) {
+        const int err = errno;
+        ::unlink(sock_path.c_str());
+        ::close(fd);
+        throw std::runtime_error(
+            "listen(" + sock_path + ") failed: " + std::strerror(err));
+    }
+
+    return low_level.wrapListenSocketFd(kj::AutoCloseFd(fd));
+}
+
+} // namespace
+
 kj::Promise<kj::Own<kj::ConnectionReceiver>> Endpoint::listen(
     kj::AsyncIoContext& context,
     bool reuse_port) const {
@@ -343,15 +420,10 @@ kj::Promise<kj::Own<kj::ConnectionReceiver>> Endpoint::listen(
         }
         // Clean up stale socket file if it exists
         unlink(host_or_path.c_str());
+        return create_unix_listener(*context.lowLevelProvider, host_or_path);
     }
-    const std::string sock_path = host_or_path;
-    return resolve(context).then([sock_path, filesystem_socket](kj::Own<kj::NetworkAddress> addr) {
-        auto receiver = addr->listen();
-        if (filesystem_socket) {
-            // BIP Appendix A.2: restrict filesystem Unix sockets to owner/group (0660).
-            chmod(sock_path.c_str(), 0660);
-        }
-        return receiver;
+    return resolve(context).then([](kj::Own<kj::NetworkAddress> addr) {
+        return addr->listen();
     });
 }
 
