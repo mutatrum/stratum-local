@@ -699,17 +699,7 @@ kj::Promise<void> StratumServer::handleSubmitShare(
                 apply_vardiff(result);
             } else {
                 validated_net_target = val.net_target;
-                if (m_validated_share_callback) {
-                    result = m_validated_share_callback(share, session, val);
-                    if (result.validated_diff == 0.0) {
-                        result.validated_diff = val.target_diff;
-                    }
-                    if (result.actual_hash_diff == 0.0) {
-                        result.actual_hash_diff = val.share_diff;
-                    }
-                } else {
-                    result = {val.status, val.reason, val.meets_network, std::nullopt, val.target_diff, val.share_diff};
-                }
+                result = {val.status, val.reason, val.meets_network, std::nullopt, val.target_diff, val.share_diff};
 
                 if (result.status != stratum::capnp::ShareStatus::ACCEPTED) {
                     validator->recordRejectedShare();

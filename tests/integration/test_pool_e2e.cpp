@@ -965,13 +965,26 @@ void test_pool_full_block_payouts_e2e() {
 
     uint32_t validated_cb_weight = 0;
     uint16_t validated_miner_vout_count = 0;
-    node_server.setValidatedShareCallback([&](
+    node_server.setAsyncShareCallback([&](
         const stratum::capnp::SubmitShare::Reader& share,
-        std::shared_ptr<stratum_local::ClientSession>,
-        const stratum_local::ValidatedShare& val) -> stratum_local::StratumTcpServer::ShareResult {
+        std::shared_ptr<stratum_local::ClientSession> session)
+            -> kj::Promise<stratum_local::StratumTcpServer::ShareResult> {
+        auto val = validator->validateShare(
+            share,
+            session->session_extranonce,
+            session->target,
+            &session->vardiff_state,
+            node_vardiff,
+            0,
+            session.get());
+        if (val.status != stratum::capnp::ShareStatus::ACCEPTED) {
+            return stratum_local::StratumTcpServer::ShareResult{
+                val.status, val.reason, false, std::nullopt};
+        }
         validated_cb_weight = val.coinbase_weight;
         validated_miner_vout_count = share.getMinerVoutCount();
-        return {stratum::capnp::ShareStatus::ACCEPTED, "", val.meets_network, std::nullopt, val.target_diff};
+        return stratum_local::StratumTcpServer::ShareResult{
+            stratum::capnp::ShareStatus::ACCEPTED, "", val.meets_network, std::nullopt, val.target_diff, val.share_diff};
     });
 
     auto node_addr = io_context.provider->getNetwork().parseAddress("127.0.0.1", node_port).wait(waitScope);

@@ -174,9 +174,6 @@ public:
         double actual_hash_diff{0.0};
     };
 
-    using ValidatedShareCallback = std::function<ShareResult(const stratum::capnp::SubmitShare::Reader& share, std::shared_ptr<ClientSession> session, const ValidatedShare& validated)>;
-    void setValidatedShareCallback(ValidatedShareCallback cb) { m_validated_share_callback = std::move(cb); }
-
     using AsyncShareCallback = std::function<kj::Promise<ShareResult>(const stratum::capnp::SubmitShare::Reader& share, std::shared_ptr<ClientSession> session)>;
     void setAsyncShareCallback(AsyncShareCallback cb) { m_async_share_callback = std::move(cb); }
 
@@ -244,7 +241,6 @@ private:
     JobBuffer m_current_job;
     std::vector<JobBuffer> m_pending_broadcasts;
     std::vector<std::pair<std::shared_ptr<ClientSession>, JobBuffer>> m_pending_frames; // per-session serialized frames
-    ValidatedShareCallback m_validated_share_callback;
     AsyncShareCallback m_async_share_callback;
     RegisterCallback m_register_callback;
     CustomJobProvider m_custom_job_provider;

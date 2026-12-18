@@ -64,6 +64,14 @@ private:
         std::vector<uint8_t> extended_cb;
     };
 
+    struct PendingShareFulfillment {
+        std::mutex mutex;
+        kj::Maybe<kj::Own<const kj::Executor>> executor{nullptr};
+        kj::Maybe<kj::Own<kj::PromiseFulfiller<StratumServer::ShareResult>>> fulfiller{nullptr};
+        StratumServer::ShareResult base_result;
+        bool resolved{false};
+    };
+
     struct SubmissionTask {
         uint32_t job_id{0};
         uint32_t height{0};
@@ -71,7 +79,7 @@ private:
         uint32_t timestamp{0};
         uint32_t nonce{0};
         std::vector<uint8_t> coinbase;
-        std::shared_ptr<std::promise<bool>> promise;
+        std::shared_ptr<PendingShareFulfillment> fulfillment;
         uint32_t attempts{0};
         std::string last_reason;
         std::string last_debug;
@@ -140,10 +148,9 @@ private:
     void forgetSessionNeed(uint32_t session_id);
     void wakeTemplateThread();
 
-    StratumServer::ShareResult handleValidatedShare(
+    kj::Promise<StratumServer::ShareResult> handleAsyncShare(
         const stratum::capnp::SubmitShare::Reader& share,
-        std::shared_ptr<ClientSession> session,
-        const ValidatedShare& val);
+        std::shared_ptr<ClientSession> session);
 
     void runValidationThread();
     void runTemplateThread();
