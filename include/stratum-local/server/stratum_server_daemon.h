@@ -105,6 +105,7 @@ private:
     ServerConfig m_config;
     bool m_use_host_io_context{false};
     std::atomic<bool> m_running{false};
+    std::atomic<bool> m_producers_stopped{false};
     std::atomic<uint32_t> m_last_tip_height{0};
 
     std::shared_ptr<VardiffEngine> m_vardiff;
