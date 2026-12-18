@@ -288,9 +288,7 @@ void apply_server_policy(const ServerConfig& config, MiningJobData& job) {
                              + job.template_graffiti.size()
                              + job.script_sig_tail.size();
         size_t max_headroom = (fixed_sig_len < MAX_SCRIPTSIG_LEN) ? (MAX_SCRIPTSIG_LEN - fixed_sig_len) : 0;
-        if (max_headroom < job.graffiti_budget) {
-            job.graffiti_budget = static_cast<uint8_t>(max_headroom);
-        }
+        job.graffiti_budget = static_cast<uint8_t>(max_headroom);
     }
 
     if (!config.graffiti.empty() || !config.payouts.empty()) {

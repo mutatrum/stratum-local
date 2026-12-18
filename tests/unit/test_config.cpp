@@ -1111,9 +1111,9 @@ void test_apply_server_policy_on_job() {
         // Verify OP_RETURN is placed last
         assert(std::memcmp(job.template_vouts.data() + payout_len, op_return_txout.data(), op_return_txout.size()) == 0);
 
-        // 1c. Graffiti budget & coinbase weight budget deducted
-        // head (4 bytes) + 16B worst-case extranonce + graffiti (14 bytes) = 34 bytes; 100 - 34 = 66 >= 32, so budget stays 32
-        assert(job.graffiti_budget == 32);
+        // 1c. Graffiti budget auto-computed from remaining scriptSig headroom
+        // head (4 bytes) + 16B worst-case extranonce + graffiti (14 bytes) = 34 bytes; 100 - 34 = 66
+        assert(job.graffiti_budget == 66);
         assert(job.coinbase_weight_budget < initial_weight_budget);
     }
 
