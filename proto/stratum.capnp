@@ -132,7 +132,7 @@ struct ShareResponse {
     shareId           @0 :UInt8;       # Echoes SubmitShare.shareId
     jobId             @1 :UInt32;      # Echoes SubmitShare.jobId
     status            @2 :ShareStatus;
-    blockFound        @3 :Bool;        # True if share met network nBits and was relayed as a block!
+    blockFound        @3 :Bool;        # True if share met network nBits and was accepted as a block by the node (or bridged upstream)
     reason            @4 :Text;        # Diagnostic explanation if status != accepted (empty on accept)
 }
 
