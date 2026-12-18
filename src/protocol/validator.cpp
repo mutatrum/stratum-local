@@ -15,9 +15,12 @@ std::unordered_set<uint32_t> StratumValidator::upsertAndPruneJobs(
     std::chrono::seconds expiry_dur) {
 
     std::lock_guard<std::mutex> lock(m_mutex);
+    auto now_prune = std::chrono::steady_clock::now();
     m_enabled.store(true, std::memory_order_relaxed);
     if (job.prev_hash != m_active_tip_prev_hash) {
         m_stale_tip_job_ids.clear();
+        m_superseded_at.clear();
+        m_latest_job_id.reset();
         for (const auto& [jid, existing] : m_active_jobs) {
             if (existing.prev_hash != job.prev_hash) {
                 m_stale_tip_job_ids.insert(jid);
@@ -26,16 +29,23 @@ std::unordered_set<uint32_t> StratumValidator::upsertAndPruneJobs(
         m_active_tip_prev_hash = job.prev_hash;
         m_duplicate_shares.clear();
     }
+    if (m_latest_job_id.has_value() && *m_latest_job_id != job.job_id) {
+        m_superseded_at.try_emplace(*m_latest_job_id, now_prune);
+    }
+    m_latest_job_id = job.job_id;
+    m_superseded_at.erase(job.job_id);
     m_stale_tip_job_ids.erase(job.job_id);
     m_active_jobs[job.job_id] = job;
 
-    auto now_prune = std::chrono::steady_clock::now();
     for (auto it = m_active_jobs.begin(); it != m_active_jobs.end();) {
         bool is_old_tip = (it->second.prev_hash != m_active_tip_prev_hash);
-        bool is_expired = (now_prune - it->second.created_at > expiry_dur);
+        auto sup_it = m_superseded_at.find(it->first);
+        bool is_expired =
+            (sup_it != m_superseded_at.end()) && (now_prune - sup_it->second > expiry_dur);
         bool is_latest  = (it->first == job.job_id);
 
         if (is_old_tip || (is_expired && !is_latest)) {
+            m_superseded_at.erase(it->first);
             it = m_active_jobs.erase(it);
         } else {
             ++it;
@@ -52,6 +62,8 @@ std::unordered_set<uint32_t> StratumValidator::upsertAndPruneJobs(
 void StratumValidator::clearJobs() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_active_jobs.clear();
+    m_superseded_at.clear();
+    m_latest_job_id.reset();
     m_stale_tip_job_ids.clear();
     m_duplicate_shares.clear();
 }

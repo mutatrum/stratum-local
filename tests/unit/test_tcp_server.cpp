@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <cassert>
 #include <iostream>
+#include <thread>
 
 #include "stratum-local/framing.h"
 
@@ -1088,7 +1089,30 @@ void test_validator_outage_clear_and_hard_expiry() {
     assert(res2.status == stratum::capnp::ShareStatus::STALE);
     assert(res2.reason == "stale-job");
 
-    std::cout << "  [PASS] StratumValidator clearJobs() and hard max job age verified." << std::endl;
+    // 3. Same-tip retention starts when a job is superseded, not from created_at.
+    validator.clearJobs();
+    stratum_local::MiningJobData old_active = job;
+    old_active.job_id = 80;
+    old_active.created_at = std::chrono::steady_clock::now() - std::chrono::seconds(50);
+    validator.upsertAndPruneJobs(old_active, std::chrono::seconds(2));
+
+    stratum_local::MiningJobData newer_same_tip = job;
+    newer_same_tip.job_id = 81;
+    newer_same_tip.created_at = std::chrono::steady_clock::now();
+    validator.upsertAndPruneJobs(newer_same_tip, std::chrono::seconds(2));
+    assert(validator.getJob(80).has_value());
+    assert(validator.getJob(81).has_value());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    stratum_local::MiningJobData third_same_tip = job;
+    third_same_tip.job_id = 82;
+    third_same_tip.created_at = std::chrono::steady_clock::now();
+    validator.upsertAndPruneJobs(third_same_tip, std::chrono::seconds(0));
+    assert(!validator.getJob(80).has_value());
+    assert(validator.getJob(81).has_value());
+    assert(validator.getJob(82).has_value());
+
+    std::cout << "  [PASS] StratumValidator clearJobs(), hard max job age, and supersession retention verified." << std::endl;
 }
 
 void test_upstream_connection_silence_watchdog() {
