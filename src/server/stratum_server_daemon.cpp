@@ -1204,9 +1204,28 @@ void StratumServerDaemon::runTemplateThread() {
                 if (now - last_watchdog >= std::chrono::duration<double>(refresh_interval_s)) {
                     last_watchdog = now;
                     const uint32_t needed_reserve = adopt_needed_reserve();
+                    // On testnet3/4/5, skip the lightweight ntime-bump clone while
+                    // nBits is harder than pow_limit (0x1d00ffff): Bitcoin Core's
+                    // Mining IPC does not expose prev_block_time, so bumping ntime
+                    // locally could cross the 20-minute min-diff boundary with stale
+                    // hard nBits. Always rebuild via createNewBlock() instead.
+                    constexpr uint32_t kTestnet3Magic = 0x0709110B;
+                    constexpr uint32_t kTestnet4Magic = 0x283F161C;
+                    constexpr uint32_t kTestnet5Magic = 0x45564946;
+                    constexpr uint32_t kTestnetPowLimitBits = 0x1d00ffff;
+                    const bool is_min_diff_testnet =
+                        (m_config.magic == kTestnet3Magic ||
+                         m_config.magic == kTestnet4Magic ||
+                         m_config.magic == kTestnet5Magic);
+                    const bool testnet_may_drop_nbits =
+                        is_min_diff_testnet &&
+                        last_template_job.has_value() &&
+                        last_template_job->nbits != kTestnetPowLimitBits;
+
                     bool need_full_rebuild =
                         (needed_reserve != templateClient.getTemplateReserve()) ||
                         !last_template_job.has_value() ||
+                        testnet_may_drop_nbits ||
                         (quiet_watchdog_ticks >= kMaxQuietWatchdogTicksBeforeRebuild);
 
                     if (!need_full_rebuild) {
