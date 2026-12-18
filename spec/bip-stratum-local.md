@@ -247,7 +247,7 @@ struct ShareResponse {
     shareId           @0 :UInt8;    # Echoes SubmitShare.shareId
     jobId             @1 :UInt32;   # Echoes SubmitShare.jobId
     status            @2 :ShareStatus;
-    blockFound        @3 :Bool;     # True if share met network nbits and was submitted to node
+    blockFound        @3 :Bool;     # True if share met network nbits and was accepted as a block by the node (or bridged upstream)
     reason            @4 :Text;     # Diagnostic explanation if status != accepted (empty on accept)
 }
 
@@ -368,14 +368,15 @@ When the ASIC discovers a header meeting the session difficulty target (`SHA256d
 * **Extranonce prefix verification:** If `session.sessionExtranonce` is non-empty, `share.minerExtranonce` MUST begin with `session.sessionExtranonce`; mismatches MUST be rejected with `ShareStatus.rejected` (`reason = "invalid-extranonce-prefix"`).
 * **Budget verification:** The server MUST verify that `minerVouts` and `minerGraffiti` respect `unallocatedSats`, `graffitiBudget`, and `coinbaseWeightBudget` ([Section 4.3](#43-resource-budgets)).
 * **Target & PoW verification:** The server MUST verify that `share.targetId` identifies a retained target for the session (otherwise rejecting with `ShareStatus.stale`, `reason = "stale-target"`, unless the share satisfies `job.nbits`) and that the reconstructed coinbase, Merkle root, and 80-byte block header hash satisfy `SHA256d(header) ≤ target` (clamped per [Section 5](#5-share-difficulty-management-vardiff)).
-* **Server acknowledgment:** The server MUST emit exactly one `ShareResponse` per `SubmitShare`, echoing `shareId` and `jobId`, setting `status` (`accepted`, `stale`, or `rejected`), setting `blockFound = true` when the share meets `nbits` and is submitted to the node, and setting `reason = ""` when `status == accepted`.
-* **Solution relay:** When a valid share satisfies the network target (`SHA256d(header) ≤ nbits`), the server MUST reconstruct the candidate block with the extended witness coinbase ([Section 3.2](#32-extended-witness-coinbase-assembly-server-solution-relay)), submit the solution to the node (e.g., via `submitSolution()`), and return `ShareResponse` with `blockFound = true`.
+* **Server acknowledgment:** The server MUST emit exactly one `ShareResponse` per `SubmitShare`, echoing `shareId` and `jobId`, setting `status` (`accepted`, `stale`, or `rejected`), setting `blockFound = true` when the share meets `nbits` and the node accepts it as a new block (or on a retry-induced duplicate for the same submission; legacy upstream bridges that cannot observe node acceptance MAY set `blockFound = true` whenever the share satisfies `nbits` and the upstream accepts it), and setting `reason = ""` when `status == accepted`.
+* **Solution relay:** When a valid share satisfies the network target (`SHA256d(header) ≤ nbits`), the server MUST reconstruct the candidate block with the extended witness coinbase ([Section 3.2](#32-extended-witness-coinbase-assembly-server-solution-relay)), submit the solution to the node (e.g., via `submitSolution()`), and set `ShareResponse.blockFound` according to the node's acceptance outcome. Servers SHOULD submit solutions asynchronously without blocking delivery of `MiningJob` or `SetTarget` frames on the session.
 
 ##### Consensus Pre-Validation
 
 **Normative requirements:**
 * Servers SHOULD validate candidate coinbases against consensus (e.g., via Bitcoin Core `checkBlock(checkPow = false)`) before accepting shares that introduce a new coinbase shape.
 * Servers MAY cache pre-validation results so repeated shares with the same coinbase key do not re-enter the node.
+* A cached pre-validation rejection MUST NOT suppress submission of a share that satisfies `job.nbits`; winning block candidates MUST always be submitted to the node. Servers MUST NOT cache transient errors or header-only failures (such as `bad-version` or `bad-diffbits`) as payout-shape rejections.
 
 > **Note:** Wire behavior remains a single `ShareResponse` per `shareId` regardless of whether pre-validation is cached or synchronous.
 
@@ -386,7 +387,8 @@ When the ASIC discovers a header meeting the session difficulty target (`SHA256d
 * Servers MUST support at least 16 concurrent unacknowledged shares in flight per session.
 * Clients MUST NOT reuse a `shareId` while a response for it is outstanding, and therefore MUST NOT exceed 256 unacknowledged shares; if all 256 identifiers are in use, the client MUST wait for a response before submitting another share.
 * Clients SHOULD limit in-flight shares to 16.
-* Servers MUST emit exactly one `ShareResponse` per `SubmitShare`, echo both `shareId` and `jobId`, and correlate responses by `(jobId, shareId)`.
+* Servers MUST emit exactly one `ShareResponse` per `SubmitShare`, echo both `shareId` and `jobId`, and MAY deliver `ShareResponse` frames out of `SubmitShare` order (for example, while awaiting asynchronous block acceptance for a winning share).
+* Clients MUST correlate `ShareResponse` frames by `(jobId, shareId)` (not FIFO) and MUST tolerate interleaved `MiningJob` and `SetTarget` frames arriving between a `SubmitShare` and its `ShareResponse`.
 
 > **Note:** `shareId` is an 8-bit correlation key scoped to one transport session.
 
@@ -546,7 +548,7 @@ The candidate coinbase `scriptSig` is formed by deterministic byte concatenation
   * Servers MUST bound `graffitiBudget` using `MAX_MINER_EXTRANONCE_LEN = 16`:
     `graffitiBudget ≤ max(0, 100 - len(scriptSigHead) - MAX_MINER_EXTRANONCE_LEN - len(templateGraffiti) - len(scriptSigTail))`
   * `graffitiBudget` MUST NOT depend on the prefix assigned to an individual session.
-  * Servers SHOULD NOT raise `graffitiBudget` above 32 in Open Mode unless the operator explicitly configures a larger value.
+  * By default, root servers in Open Mode SHOULD set `graffitiBudget` to the full remaining headroom from the bound above (or to an operator-configured value within that bound).
   * A miner whose `minerExtranonce` is shorter than 16 bytes MAY use the unused headroom for `minerGraffiti`, provided the final `scriptSig` remains within both `graffitiBudget` and the 100-byte consensus limit.
 * **Closed Mode (`scriptSigLen > 0`):**
   * `len(scriptSig)` MUST equal `job.scriptSigLen`, `graffitiBudget` MUST be 0, and `minerGraffiti` MUST be empty.
