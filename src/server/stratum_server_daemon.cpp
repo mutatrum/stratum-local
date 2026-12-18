@@ -972,7 +972,7 @@ void StratumServerDaemon::runTemplateThread() {
                 if (job_opt) {
                     apply_server_policy(m_config, *job_opt);
 
-                    if (!m_config.payouts.empty() && job_opt->root_context.has_value()) {
+                    if (job_opt->root_context.has_value()) {
                         const auto& rctx = *job_opt->root_context;
                         std::vector<uint8_t> dummy_miner_vouts;
                         uint16_t dummy_miner_vout_count = 0;
@@ -1034,16 +1034,16 @@ void StratumServerDaemon::runTemplateThread() {
                         auto res = templateClient.checkBlock(test_block, /*check_pow=*/false);
                         if (!res.valid) {
                             if (is_inconclusive_error(res.reason)) {
-                                SL_LOG_WARN("[CONSENSUS] Server payouts checkBlock returned inconclusive ("
+                                SL_LOG_WARN("[CONSENSUS] Startup template checkBlock returned inconclusive ("
                                             << res.reason << "); proceeding with local structural checks.");
                             } else {
-                                SL_LOG_ERROR("[FATAL] Configured server payouts REJECTED by Bitcoin Core consensus: "
+                                SL_LOG_ERROR("[FATAL] Startup template REJECTED by Bitcoin Core consensus: "
                                              << res.reason << " (" << res.debug << ")");
                                 DaemonSignalWatcher::request_stop();
                                 break;
                             }
                         } else {
-                            SL_LOG_INFO("[IPC] Verified server payouts ACCEPTED by Bitcoin Core consensus!");
+                            SL_LOG_INFO("[IPC] Verified initial template ACCEPTED by Bitcoin Core consensus!");
                         }
                     }
 
@@ -1077,7 +1077,12 @@ void StratumServerDaemon::runTemplateThread() {
                 clear_raise_pending();
             }
         } else {
-            double wait_timeout = active_solution_queue.empty() ? m_config.template_interval_s : 0.05;
+            // Cap periodic same-tip refresh cadence at 25s (Spec §2.2 keepalive)
+            // even when --template-interval is configured higher.
+            constexpr double kMaxKeepaliveIntervalS = 25.0;
+            const double refresh_interval_s =
+                std::min(m_config.template_interval_s, kMaxKeepaliveIntervalS);
+            double wait_timeout = active_solution_queue.empty() ? refresh_interval_s : 0.05;
             auto next_job = templateClient.waitNext(wait_timeout, m_config.fee_threshold);
             if (next_job) {
                 last_watchdog = std::chrono::steady_clock::now();
@@ -1086,7 +1091,7 @@ void StratumServerDaemon::runTemplateThread() {
                 clear_raise_pending();
             } else if (templateClient.isConnected()) {
                 auto now = std::chrono::steady_clock::now();
-                if (now - last_watchdog >= std::chrono::duration<double>(m_config.template_interval_s)) {
+                if (now - last_watchdog >= std::chrono::duration<double>(refresh_interval_s)) {
                     last_watchdog = now;
                     const uint32_t needed_reserve = adopt_needed_reserve();
                     bool need_full_rebuild =
