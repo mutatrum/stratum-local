@@ -224,7 +224,7 @@ Section header: `[pool]`. *Audience: Community / micro-pool operators pooling ha
 | `accounting` | `--accounting <mode>` | `ema` | Reward accounting engine: `ema` (continuous work-decay), `fifo` (discrete window), `prop` (round-based). |
 | `window_multiplier` | `--window-multiplier <m>` | `720.0` | Auto-scaling EMA window depth in share intervals ($N = M \times \sum D_{\text{clients}}$). |
 | `window_diff` | `--window-diff <diff>` | `10000.0` | Discrete FIFO sliding window cumulative difficulty capacity $N$. |
-| `state_file` | `--state-file <path>` | *(none)* | Path for atomic on-disk JSON state persistence (saved on block found and clean shutdown). Refused at startup when the file was written by another accounting mode or is unreadable. |
+| `state_file` | `--state-file <path>` | *(none)* | Path for atomic on-disk JSON state persistence (saved every 60s when dirty, on block found, and on clean shutdown). Refused at startup when the file was written by another accounting mode or is unreadable. |
 | *(CLI only)* | `--reset-state` | *(off)* | Command-line only. Move a mismatched or unreadable state file to `<path>.pre-<mode>.<epoch>` and start with an empty ledger. |
 | `fee` | `--fee <percent>` | `0.0` | Pool fee percentage deducted from available unallocated satoshis. |
 | `fee_address` | `--fee-address <addr>` | *(none)* | Bitcoin address for pool fee output (Bech32/Bech32m/Base58). |
