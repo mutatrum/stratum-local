@@ -32,6 +32,9 @@ struct MiningJobData {
     std::array<uint8_t, 32> prev_hash{};
     uint32_t nbits{0};
     uint32_t ntime{0};
+    // Optional upper bound on rolled ntime for this job's nBits (0 = unset,
+    // e.g. testnet3/4/5 prev_block_time + 1200 before the 20-minute min-diff rule).
+    uint32_t max_ntime{0};
     uint32_t height{0};
     uint16_t tx_count{1};
     uint64_t total_sats{0};

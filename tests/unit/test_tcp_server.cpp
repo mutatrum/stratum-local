@@ -1088,7 +1088,33 @@ void test_validator_outage_clear_and_hard_expiry() {
     assert(res2.status == stratum::capnp::ShareStatus::STALE);
     assert(res2.reason == "stale-job");
 
-    std::cout << "  [PASS] StratumValidator clearJobs() and hard max job age verified." << std::endl;
+    // 3. Optional max_ntime ceiling rejects rolled timestamps past nBits validity window
+    validator.clearJobs();
+    const uint32_t now_u32 = static_cast<uint32_t>(std::time(nullptr));
+    stratum_local::MiningJobData capped_job = job;
+    capped_job.job_id = 79;
+    capped_job.ntime = now_u32;
+    capped_job.max_ntime = now_u32 + 60;
+    capped_job.created_at = std::chrono::steady_clock::now();
+    capped_job.script_sig_head = {0x03, 0x20, 0xd1, 0x0c};
+    validator.upsertAndPruneJobs(capped_job);
+
+    ::capnp::MallocMessageBuilder cap_msg;
+    auto cap_share = cap_msg.initRoot<stratum::capnp::StratumMessage>().initSubmitShare();
+    cap_share.setJobId(79);
+    cap_share.setShareId(2);
+    const kj::byte cap_en[1] = {0x01};
+    cap_share.setMinerExtranonce(kj::arrayPtr(cap_en, sizeof(cap_en)));
+    cap_share.setNtime(now_u32 + 61);
+    auto res3 = validator.validateShare(cap_share.asReader(), {}, easy_target, nullptr, nullptr);
+    assert(res3.status == stratum::capnp::ShareStatus::REJECTED);
+    assert(res3.reason == "time-too-new");
+
+    cap_share.setNtime(now_u32 + 60);
+    auto res4 = validator.validateShare(cap_share.asReader(), {}, easy_target, nullptr, nullptr);
+    assert(res4.reason != "time-too-new");
+
+    std::cout << "  [PASS] StratumValidator clearJobs(), hard max job age, and max_ntime verified." << std::endl;
 }
 
 void test_upstream_connection_silence_watchdog() {
