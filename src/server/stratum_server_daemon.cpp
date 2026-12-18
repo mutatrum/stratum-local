@@ -522,12 +522,6 @@ kj::Promise<void> StratumServerDaemon::start() {
 
                 accept_promises.clear();
                 tasks.clear();
-                for (const auto& ep : m_config.listen_endpoints) {
-                    if (idx == 0 && ep.type == EndpointType::UNIX_SOCKET &&
-                        !ep.host_or_path.empty() && ep.host_or_path.front() != '@') {
-                        unlink(ep.host_or_path.c_str());
-                    }
-                }
                 listeners.clear();
                 w_ptr->executor = nullptr;
                 w_waitScope.poll();
@@ -650,12 +644,6 @@ void StratumServerDaemon::stop() {
 
     m_tasks.clear();
     if (m_use_host_io_context) {
-        for (const auto& ep : m_config.listen_endpoints) {
-            if (ep.type == EndpointType::UNIX_SOCKET &&
-                !ep.host_or_path.empty() && ep.host_or_path.front() != '@') {
-                unlink(ep.host_or_path.c_str());
-            }
-        }
         m_host_listeners.clear();
     }
     m_workers.clear();

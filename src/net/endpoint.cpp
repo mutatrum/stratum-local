@@ -5,6 +5,7 @@
 
 #include <kj/debug.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -333,6 +335,141 @@ kj::Promise<kj::Own<kj::AsyncIoStream>> Endpoint::connect(kj::AsyncIoContext& co
 
 namespace {
 
+constexpr int kUnixProbeTimeoutMs = 1000;
+
+int create_unix_stream_socket() {
+#if defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
+    return ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+#else
+    int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd >= 0) {
+        ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        int flags = ::fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) {
+            ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        }
+    }
+    return fd;
+#endif
+}
+
+void unlink_if_same_socket(const std::string& path, dev_t dev, ino_t ino) noexcept {
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode) &&
+        st.st_dev == dev && st.st_ino == ino) {
+        ::unlink(path.c_str());
+    }
+}
+
+void probe_and_remove_stale_unix_socket(
+    const std::string& sock_path,
+    const struct sockaddr_un& addr,
+    socklen_t addr_len) {
+    struct stat existing{};
+    if (::lstat(sock_path.c_str(), &existing) != 0) {
+        if (errno == ENOENT) {
+            return;
+        }
+        throw std::runtime_error(
+            "lstat(" + sock_path + ") failed: " + std::strerror(errno));
+    }
+    if (!S_ISSOCK(existing.st_mode)) {
+        throw std::runtime_error(
+            "Unix socket path exists and is not a socket: " + sock_path);
+    }
+
+    kj::AutoCloseFd probe_fd(create_unix_stream_socket());
+    if (probe_fd.get() < 0) {
+        throw std::runtime_error(
+            "socket(AF_UNIX) probe failed for " + sock_path + ": " + std::strerror(errno));
+    }
+
+    const int rc = ::connect(
+        probe_fd.get(), reinterpret_cast<const struct sockaddr*>(&addr), addr_len);
+    if (rc == 0) {
+        throw std::runtime_error("Unix socket is already in use: " + sock_path);
+    }
+
+    int err = errno;
+    if (err == EINPROGRESS || err == EAGAIN) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(kUnixProbeTimeoutMs);
+        while (true) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                throw std::runtime_error(
+                    "Unix socket probe timed out; leaving existing socket intact: " + sock_path);
+            }
+            const int remaining_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+            struct pollfd pfd{};
+            pfd.fd = probe_fd.get();
+            pfd.events = POLLOUT;
+            const int poll_rc = ::poll(&pfd, 1, remaining_ms > 0 ? remaining_ms : 1);
+            if (poll_rc < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                throw std::runtime_error(
+                    "poll() during Unix socket probe failed for " + sock_path + ": " +
+                    std::strerror(errno));
+            }
+            if (poll_rc == 0) {
+                throw std::runtime_error(
+                    "Unix socket probe timed out; leaving existing socket intact: " + sock_path);
+            }
+            int so_err = 0;
+            socklen_t so_len = sizeof(so_err);
+            if (::getsockopt(probe_fd.get(), SOL_SOCKET, SO_ERROR, &so_err, &so_len) != 0) {
+                throw std::runtime_error(
+                    "getsockopt(SO_ERROR) during Unix socket probe failed for " + sock_path +
+                    ": " + std::strerror(errno));
+            }
+            if (so_err == 0) {
+                throw std::runtime_error("Unix socket is already in use: " + sock_path);
+            }
+            err = so_err;
+            break;
+        }
+    }
+
+    if (err == ECONNREFUSED) {
+        unlink_if_same_socket(sock_path, existing.st_dev, existing.st_ino);
+        return;
+    }
+    if (err == ENOENT) {
+        return;
+    }
+    throw std::runtime_error(
+        "Unix socket probe failed for " + sock_path + ": " + std::strerror(err));
+}
+
+// RAII guard attached to a filesystem Unix socket ConnectionReceiver via
+// kj::Own::attach so shutdown unlinks the path only if it still refers to the
+// same (dev, ino) bound here.
+struct UnixSocketUnlinkGuard {
+    std::string path;
+    dev_t dev{0};
+    ino_t ino{0};
+    bool active{true};
+
+    UnixSocketUnlinkGuard(std::string p, dev_t d, ino_t i) noexcept
+        : path(std::move(p)), dev(d), ino(i), active(true) {}
+    UnixSocketUnlinkGuard(UnixSocketUnlinkGuard&& o) noexcept
+        : path(std::move(o.path)), dev(o.dev), ino(o.ino), active(o.active) {
+        o.active = false;
+    }
+    UnixSocketUnlinkGuard(const UnixSocketUnlinkGuard&) = delete;
+    UnixSocketUnlinkGuard& operator=(const UnixSocketUnlinkGuard&) = delete;
+    UnixSocketUnlinkGuard& operator=(UnixSocketUnlinkGuard&&) = delete;
+
+    ~UnixSocketUnlinkGuard() noexcept {
+        if (active) {
+            unlink_if_same_socket(path, dev, ino);
+        }
+    }
+};
+
 kj::Own<kj::ConnectionReceiver> create_unix_listener(
     kj::LowLevelAsyncIoProvider& low_level,
     const std::string& sock_path) {
@@ -343,30 +480,20 @@ kj::Own<kj::ConnectionReceiver> create_unix_listener(
     addr.sun_family = AF_UNIX;
     std::memcpy(addr.sun_path, sock_path.data(), sock_path.size() + 1);
 
-#if defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
-    int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-#else
-    int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd >= 0) {
-        ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-        int flags = ::fcntl(fd, F_GETFL, 0);
-        if (flags >= 0) {
-            ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-        }
-    }
-#endif
-    if (fd < 0) {
+    const socklen_t addr_len =
+        static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + sock_path.size() + 1);
+
+    probe_and_remove_stale_unix_socket(sock_path, addr, addr_len);
+
+    kj::AutoCloseFd fd(create_unix_stream_socket());
+    if (fd.get() < 0) {
         throw std::runtime_error(
             "socket(AF_UNIX) failed for " + sock_path + ": " + std::strerror(errno));
     }
 
-    const socklen_t addr_len =
-        static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + sock_path.size() + 1);
-    if (::bind(fd, reinterpret_cast<struct sockaddr*>(&addr), addr_len) != 0) {
-        const int err = errno;
-        ::close(fd);
+    if (::bind(fd.get(), reinterpret_cast<struct sockaddr*>(&addr), addr_len) != 0) {
         throw std::runtime_error(
-            "bind(" + sock_path + ") failed: " + std::strerror(err));
+            "bind(" + sock_path + ") failed: " + std::strerror(errno));
     }
 
     // Apply owner/group permissions (BIP Appendix A.2) before listen() so no peer
@@ -376,27 +503,25 @@ kj::Own<kj::ConnectionReceiver> create_unix_listener(
     const int lstat_rc = ::lstat(sock_path.c_str(), &st);
     if (lstat_rc != 0 || !S_ISSOCK(st.st_mode)) {
         const int err = (lstat_rc != 0) ? errno : EEXIST;
-        ::close(fd);
         throw std::runtime_error(
             "Unix socket path changed before chmod(" + sock_path + "): " + std::strerror(err));
     }
     if (::chmod(sock_path.c_str(), 0660) != 0) {
         const int err = errno;
-        ::unlink(sock_path.c_str());
-        ::close(fd);
+        unlink_if_same_socket(sock_path, st.st_dev, st.st_ino);
         throw std::runtime_error(
             "chmod(" + sock_path + ", 0660) failed: " + std::strerror(err));
     }
 
-    if (::listen(fd, SOMAXCONN) != 0) {
+    if (::listen(fd.get(), SOMAXCONN) != 0) {
         const int err = errno;
-        ::unlink(sock_path.c_str());
-        ::close(fd);
+        unlink_if_same_socket(sock_path, st.st_dev, st.st_ino);
         throw std::runtime_error(
             "listen(" + sock_path + ") failed: " + std::strerror(err));
     }
 
-    return low_level.wrapListenSocketFd(kj::AutoCloseFd(fd));
+    auto inner = low_level.wrapListenSocketFd(kj::mv(fd));
+    return inner.attach(UnixSocketUnlinkGuard{sock_path, st.st_dev, st.st_ino});
 }
 
 } // namespace
@@ -418,9 +543,11 @@ kj::Promise<kj::Own<kj::ConnectionReceiver>> Endpoint::listen(
             std::error_code ec;
             std::filesystem::create_directories(sock_path.parent_path(), ec);
         }
-        // Clean up stale socket file if it exists
-        unlink(host_or_path.c_str());
-        return create_unix_listener(*context.lowLevelProvider, host_or_path);
+        try {
+            return create_unix_listener(*context.lowLevelProvider, host_or_path);
+        } catch (const std::exception& e) {
+            return KJ_EXCEPTION(FAILED, e.what());
+        }
     }
     return resolve(context).then([](kj::Own<kj::NetworkAddress> addr) {
         return addr->listen();
