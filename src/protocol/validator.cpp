@@ -187,6 +187,11 @@ CoreShareValidationResult validate_share_core(
                       "ntime=" + std::to_string(out.resolved_ntime) +
                       " max=" + std::to_string(now + 7200));
     }
+    if (job.max_ntime != 0 && out.resolved_ntime > job.max_ntime) {
+        return reject("time-too-new",
+                      "ntime=" + std::to_string(out.resolved_ntime) +
+                      " max_for_bits=" + std::to_string(job.max_ntime));
+    }
 
     // 4. Miner Payout Outputs (with per-session SHA-256 caching)
     const uint16_t miner_vout_count = share.getMinerVoutCount();
