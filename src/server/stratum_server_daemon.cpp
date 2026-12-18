@@ -365,6 +365,7 @@ kj::Promise<void> StratumServerDaemon::start() {
     if (m_running.exchange(true)) {
         return kj::READY_NOW;
     }
+    m_producers_stopped.store(false, std::memory_order_relaxed);
 
     if (m_config.enable_multicast) {
         if (!m_mcast.init(m_config.mcast_group, m_config.mcast_port, m_config.mcast_ttl)) {
@@ -625,11 +626,8 @@ void StratumServerDaemon::stop() {
         m_val_thread.join();
     }
 
-    wakeTemplateThread();
-    if (m_template_thread.joinable()) {
-        m_template_thread.join();
-    }
-
+    // Stop worker reactor threads before draining the template thread's
+    // solution queue so no new winning share can be enqueued after the drain.
     for (auto& worker : m_workers) {
         if (!m_use_host_io_context) {
             KJ_IF_MAYBE(exec, worker->executor) {
@@ -646,6 +644,12 @@ void StratumServerDaemon::stop() {
             worker->thread.join();
         }
         worker->executor = nullptr;
+    }
+
+    m_producers_stopped.store(true, std::memory_order_release);
+    wakeTemplateThread();
+    if (m_template_thread.joinable()) {
+        m_template_thread.join();
     }
 
     m_tasks.clear();
@@ -867,16 +871,83 @@ void StratumServerDaemon::runTemplateThread() {
         broadcast_job(job_bytes);
     };
 
-    while (m_running.load(std::memory_order_relaxed)) {
-        {
-            std::lock_guard<std::mutex> lock(m_sub_mutex);
-            if (!m_pending_submissions.empty()) {
-                for (auto& s : m_pending_submissions) {
-                    active_solution_queue.push_back(std::move(s));
-                }
-                m_pending_submissions.clear();
+    auto drain_pending_submissions = [&]() {
+        std::lock_guard<std::mutex> lock(m_sub_mutex);
+        if (!m_pending_submissions.empty()) {
+            for (auto& s : m_pending_submissions) {
+                active_solution_queue.push_back(std::move(s));
+            }
+            m_pending_submissions.clear();
+        }
+    };
+
+    auto process_solution_queue = [&](std::chrono::steady_clock::time_point now_sol) {
+        for (auto it = active_solution_queue.begin(); it != active_solution_queue.end();) {
+            if (last_height > 0 && it->height > 0 && last_height >= it->height + 2) {
+                SL_LOG_WARN("[SOLUTION QUEUE] Expiring stale solution at height "
+                            << it->height << " (current tip=" << last_height << ")");
+                if (it->promise) it->promise->set_value(false);
+                it = active_solution_queue.erase(it);
+                continue;
+            }
+            if (now_sol - it->first_attempt >= std::chrono::seconds(15)) {
+                SL_LOG_WARN("[SOLUTION QUEUE] Solution submission timed out after 15s ("
+                            << it->attempts << " attempts) at height " << it->height
+                            << " last_reason=" << it->last_reason
+                            << " last_debug=" << it->last_debug);
+                if (it->promise) it->promise->set_value(false);
+                it = active_solution_queue.erase(it);
+                continue;
+            }
+            if (now_sol < it->next_attempt) {
+                ++it;
+                continue;
+            }
+
+            it->attempts++;
+            SubmitSolutionResult result;
+            try {
+                result = templateClient.submitSolution(
+                    it->job_id, it->version, it->timestamp, it->nonce, it->coinbase);
+            } catch (const std::exception& e) {
+                result.status = SubmitStatus::IPC_ERROR;
+                result.reason = std::string("exception: ") + e.what();
+            }
+            it->last_reason = result.reason;
+            it->last_debug = result.debug;
+
+            switch (result.status) {
+            case SubmitStatus::ACCEPTED:
+                SL_LOG_INFO("[WINNING BLOCK] Solution accepted by Bitcoin Core and relayed to P2P network!");
+                if (it->promise) it->promise->set_value(true);
+                it = active_solution_queue.erase(it);
+                break;
+            case SubmitStatus::DUPLICATE:
+                SL_LOG_INFO("[WINNING BLOCK] Solution already accepted by Bitcoin Core (duplicate); no retry needed.");
+                if (it->promise) it->promise->set_value(true);
+                it = active_solution_queue.erase(it);
+                break;
+            case SubmitStatus::REJECTED:
+                SL_LOG_ERROR("[SOLUTION QUEUE] Bitcoin Core rejected the solution at height "
+                             << it->height << " (reason=" << result.reason
+                             << ", debug=" << result.debug << "); not retrying.");
+                if (it->promise) it->promise->set_value(false);
+                it = active_solution_queue.erase(it);
+                break;
+            case SubmitStatus::INCONCLUSIVE:
+            case SubmitStatus::IPC_ERROR:
+                SL_LOG_WARN("[SOLUTION QUEUE] Upstream submitSolution inconclusive/pending (reason="
+                            << result.reason << ", debug=" << result.debug
+                            << "). Retrying (attempt " << it->attempts << ")...");
+                it->next_attempt = now_sol + std::chrono::milliseconds(150 * it->attempts);
+                ++it;
+                break;
             }
         }
+    };
+
+    while (m_running.load(std::memory_order_relaxed)) {
+        drain_pending_submissions();
 
         if (!templateClient.isConnected()) {
             {
@@ -999,69 +1070,7 @@ void StratumServerDaemon::runTemplateThread() {
             }
         }
 
-        auto now_sol = std::chrono::steady_clock::now();
-        for (auto it = active_solution_queue.begin(); it != active_solution_queue.end();) {
-            if (last_height > 0 && it->height > 0 && last_height >= it->height + 2) {
-                SL_LOG_WARN("[SOLUTION QUEUE] Expiring stale solution at height "
-                            << it->height << " (current tip=" << last_height << ")");
-                if (it->promise) it->promise->set_value(false);
-                it = active_solution_queue.erase(it);
-                continue;
-            }
-            if (now_sol - it->first_attempt >= std::chrono::seconds(15)) {
-                SL_LOG_WARN("[SOLUTION QUEUE] Solution submission timed out after 15s ("
-                            << it->attempts << " attempts) at height " << it->height
-                            << " last_reason=" << it->last_reason
-                            << " last_debug=" << it->last_debug);
-                if (it->promise) it->promise->set_value(false);
-                it = active_solution_queue.erase(it);
-                continue;
-            }
-            if (now_sol < it->next_attempt) {
-                ++it;
-                continue;
-            }
-
-            it->attempts++;
-            SubmitSolutionResult result;
-            try {
-                result = templateClient.submitSolution(
-                    it->job_id, it->version, it->timestamp, it->nonce, it->coinbase);
-            } catch (const std::exception& e) {
-                result.status = SubmitStatus::IPC_ERROR;
-                result.reason = std::string("exception: ") + e.what();
-            }
-            it->last_reason = result.reason;
-            it->last_debug = result.debug;
-
-            switch (result.status) {
-            case SubmitStatus::ACCEPTED:
-                SL_LOG_INFO("[WINNING BLOCK] Solution accepted by Bitcoin Core and relayed to P2P network!");
-                if (it->promise) it->promise->set_value(true);
-                it = active_solution_queue.erase(it);
-                break;
-            case SubmitStatus::DUPLICATE:
-                SL_LOG_INFO("[WINNING BLOCK] Solution already accepted by Bitcoin Core (duplicate); no retry needed.");
-                if (it->promise) it->promise->set_value(true);
-                it = active_solution_queue.erase(it);
-                break;
-            case SubmitStatus::REJECTED:
-                SL_LOG_ERROR("[SOLUTION QUEUE] Bitcoin Core rejected the solution at height "
-                             << it->height << " (reason=" << result.reason
-                             << ", debug=" << result.debug << "); not retrying.");
-                if (it->promise) it->promise->set_value(false);
-                it = active_solution_queue.erase(it);
-                break;
-            case SubmitStatus::INCONCLUSIVE:
-            case SubmitStatus::IPC_ERROR:
-                SL_LOG_WARN("[SOLUTION QUEUE] Upstream submitSolution inconclusive/pending (reason="
-                            << result.reason << ", debug=" << result.debug
-                            << "). Retrying (attempt " << it->attempts << ")...");
-                it->next_attempt = now_sol + std::chrono::milliseconds(150 * it->attempts);
-                ++it;
-                break;
-            }
-        }
+        process_solution_queue(std::chrono::steady_clock::now());
 
         const uint32_t reserve_used = reserve_snapshot();
         if (reserve_used != templateClient.getTemplateReserve()) {
@@ -1133,6 +1142,57 @@ void StratumServerDaemon::runTemplateThread() {
             }
         }
     }
+
+    // Drain any already-queued winning block solutions before disconnecting from
+    // Bitcoin Core so a graceful shutdown never drops a solved block. Wait until
+    // all worker submission producers have stopped before exiting the drain so a
+    // share accepted concurrently with stop() cannot be missed.
+    constexpr auto kShutdownDrainTimeout = std::chrono::seconds(5);
+    const auto drain_deadline = std::chrono::steady_clock::now() + kShutdownDrainTimeout;
+    bool logged_drain = false;
+    while (templateClient.isConnected()) {
+        // Load `m_producers_stopped` BEFORE draining so any share enqueued
+        // prior to worker exit + release-store is guaranteed to be seen.
+        const bool producers_done = m_producers_stopped.load(std::memory_order_acquire);
+        drain_pending_submissions();
+        if (active_solution_queue.empty() && producers_done) {
+            break;
+        }
+        if (!active_solution_queue.empty() && !logged_drain) {
+            logged_drain = true;
+            SL_LOG_INFO("[SHUTDOWN] Draining " << active_solution_queue.size()
+                        << " pending winning block solution(s)...");
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (now >= drain_deadline) {
+            if (!active_solution_queue.empty()) {
+                SL_LOG_WARN("[SHUTDOWN] Timed out draining " << active_solution_queue.size()
+                            << " pending winning block solution(s)");
+            }
+            break;
+        }
+        if (!active_solution_queue.empty()) {
+            process_solution_queue(now);
+            const bool done_after = m_producers_stopped.load(std::memory_order_acquire);
+            drain_pending_submissions();
+            if (active_solution_queue.empty() && done_after) {
+                break;
+            }
+        }
+        if (!templateClient.isConnected()) {
+            break;
+        }
+        const auto poll_step = active_solution_queue.empty()
+            ? std::chrono::milliseconds(10)
+            : std::chrono::milliseconds(50);
+        std::this_thread::sleep_until(std::min(drain_deadline, now + poll_step));
+    }
+    for (auto& s : active_solution_queue) {
+        if (s.promise) {
+            s.promise->set_value(false);
+        }
+    }
+    active_solution_queue.clear();
 
     {
         std::lock_guard<std::mutex> lock(m_template_handle->mutex);
