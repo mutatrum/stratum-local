@@ -69,6 +69,8 @@ private:
 
     // PPLNS Reward Engine
     PplnsLedger m_ledger;
+    uint64_t m_last_saved_shares{0};
+    void schedulePeriodicStateSave();
 
     // Upstream Bitcoin node / template provider connection & share tracker
     IntermediaryUpstreamPeer m_upstream;

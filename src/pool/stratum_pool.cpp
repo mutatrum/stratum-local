@@ -79,6 +79,7 @@ StratumPool::StratumPool(kj::AsyncIoContext& context, PoolConfig config)
     if (!m_config.state_file_path.empty()) {
         m_ledger.loadState(m_config.state_file_path);
     }
+    m_last_saved_shares = m_ledger.totalSharesAccepted();
 
     if (!m_config.graffiti.empty()) {
         SL_LOG_STARTUP("  graffiti: \"" << m_config.graffiti << "\" (active on open block templates)");
@@ -161,10 +162,35 @@ void StratumPool::stop() {
     m_jobs.clear();
 }
 
+void StratumPool::schedulePeriodicStateSave() {
+    const std::string& path = !m_config.state_file_path.empty()
+        ? m_config.state_file_path
+        : m_config.pplns.state_file_path;
+    if (path.empty() || !m_running.load()) {
+        return;
+    }
+    m_tasks.add(
+        m_context.provider->getTimer()
+            .afterDelay(60 * kj::SECONDS)
+            .then([this, path]() {
+                if (!m_running.load()) {
+                    return;
+                }
+                const uint64_t shares = m_ledger.totalSharesAccepted();
+                if (shares != m_last_saved_shares) {
+                    if (m_ledger.saveState(path)) {
+                        m_last_saved_shares = shares;
+                    }
+                }
+                schedulePeriodicStateSave();
+            }));
+}
+
 kj::Promise<void> StratumPool::start() {
     if (m_upstream.connection) {
         m_upstream.connection->start();
     }
+    schedulePeriodicStateSave();
     std::vector<Endpoint> all_listeners;
     all_listeners.reserve(1 + m_config.extra_listen_endpoints.size());
     all_listeners.push_back(m_config.listen_endpoint);
