@@ -312,8 +312,9 @@ Following the initial registration dispatch ([Section 2.1](#21-registration-hand
 
 **Normative requirements:**
 * **Broadcast invariant:** Servers MUST construct `MiningJob` messages without per-client state; all workers served the same job stream MUST receive byte-identical `MiningJob` messages.
+* **Periodic in-tip refresh (liveness & `ntime`):** Root template servers SHOULD broadcast an in-tip `MiningJob` refresh with an updated `ntime` at least once every `25-30` seconds (`RECOMMENDED: 25` seconds) when no tip change or fee-delta update has occurred. Downstream intermediaries and clients that enforce a read-silence watchdog SHOULD set their timeout to at least `2-3x` this refresh interval (e.g., `60-90` seconds) so normal quiet-chain periods do not trigger spurious reconnects.
 
-> **Note:** `MiningJob` carries common template consensus fields (including optional server `templateGraffiti`), while per-worker search-space isolation is maintained entirely through `RegisterResponse.sessionExtranonce`.
+> **Note:** `MiningJob` carries common template consensus fields (including optional server `templateGraffiti`), while per-worker search-space isolation is maintained entirely through `RegisterResponse.sessionExtranonce`. Periodic in-tip refreshes serve as an end-to-end application-level heartbeat across all transports (including Unix domain sockets, `inproc://`, and UDP multicast, where TCP `SO_KEEPALIVE` does not apply), keep `ntime` current for clockless embedded miners, and allow downstream pools to propagate updated payout outputs on empty mempools without adding a separate ping/pong message.
 
 ##### Work Invalidation & Job Switching Policy
 
