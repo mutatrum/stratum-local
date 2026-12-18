@@ -881,7 +881,9 @@ void StratumServerDaemon::runTemplateThread() {
         }
     };
 
-    auto process_solution_queue = [&](std::chrono::steady_clock::time_point now_sol) {
+    auto process_solution_queue = [&](
+        std::chrono::steady_clock::time_point now_sol,
+        std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt) {
         for (auto it = active_solution_queue.begin(); it != active_solution_queue.end();) {
             if (last_height > 0 && it->height > 0 && last_height >= it->height + 2) {
                 SL_LOG_WARN("[SOLUTION QUEUE] Expiring stale solution at height "
@@ -902,6 +904,9 @@ void StratumServerDaemon::runTemplateThread() {
             if (now_sol < it->next_attempt) {
                 ++it;
                 continue;
+            }
+            if (deadline.has_value() && std::chrono::steady_clock::now() >= *deadline) {
+                break;
             }
 
             it->attempts++;
@@ -1148,7 +1153,7 @@ void StratumServerDaemon::runTemplateThread() {
     // all worker submission producers have stopped before exiting the drain so a
     // share accepted concurrently with stop() cannot be missed.
     constexpr auto kShutdownDrainTimeout = std::chrono::seconds(5);
-    const auto drain_deadline = std::chrono::steady_clock::now() + kShutdownDrainTimeout;
+    std::optional<std::chrono::steady_clock::time_point> drain_deadline;
     bool logged_drain = false;
     while (templateClient.isConnected()) {
         // Load `m_producers_stopped` BEFORE draining so any share enqueued
@@ -1158,13 +1163,16 @@ void StratumServerDaemon::runTemplateThread() {
         if (active_solution_queue.empty() && producers_done) {
             break;
         }
+        auto now = std::chrono::steady_clock::now();
+        if (producers_done && !drain_deadline.has_value()) {
+            drain_deadline = now + kShutdownDrainTimeout;
+        }
         if (!active_solution_queue.empty() && !logged_drain) {
             logged_drain = true;
             SL_LOG_INFO("[SHUTDOWN] Draining " << active_solution_queue.size()
                         << " pending winning block solution(s)...");
         }
-        auto now = std::chrono::steady_clock::now();
-        if (now >= drain_deadline) {
+        if (drain_deadline.has_value() && now >= *drain_deadline) {
             if (!active_solution_queue.empty()) {
                 SL_LOG_WARN("[SHUTDOWN] Timed out draining " << active_solution_queue.size()
                             << " pending winning block solution(s)");
@@ -1172,7 +1180,7 @@ void StratumServerDaemon::runTemplateThread() {
             break;
         }
         if (!active_solution_queue.empty()) {
-            process_solution_queue(now);
+            process_solution_queue(now, drain_deadline);
             const bool done_after = m_producers_stopped.load(std::memory_order_acquire);
             drain_pending_submissions();
             if (active_solution_queue.empty() && done_after) {
@@ -1185,7 +1193,11 @@ void StratumServerDaemon::runTemplateThread() {
         const auto poll_step = active_solution_queue.empty()
             ? std::chrono::milliseconds(10)
             : std::chrono::milliseconds(50);
-        std::this_thread::sleep_until(std::min(drain_deadline, now + poll_step));
+        auto wake_at = std::chrono::steady_clock::now() + poll_step;
+        if (drain_deadline.has_value() && wake_at > *drain_deadline) {
+            wake_at = *drain_deadline;
+        }
+        std::this_thread::sleep_until(wake_at);
     }
     for (auto& s : active_solution_queue) {
         if (s.promise) {
