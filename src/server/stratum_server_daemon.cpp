@@ -251,10 +251,56 @@ void StratumServerDaemon::wakeTemplateThread() {
     }
 }
 
-StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
+namespace {
+
+struct FulfillmentCancelGuard {
+    std::shared_ptr<std::function<void()>> on_cancel;
+
+    explicit FulfillmentCancelGuard(std::shared_ptr<std::function<void()>> fn) noexcept
+        : on_cancel(std::move(fn)) {}
+    FulfillmentCancelGuard(FulfillmentCancelGuard&& other) noexcept
+        : on_cancel(std::move(other.on_cancel)) {
+        other.on_cancel.reset();
+    }
+    FulfillmentCancelGuard(const FulfillmentCancelGuard&) = delete;
+    FulfillmentCancelGuard& operator=(const FulfillmentCancelGuard&) = delete;
+    FulfillmentCancelGuard& operator=(FulfillmentCancelGuard&&) = delete;
+
+    ~FulfillmentCancelGuard() noexcept {
+        if (on_cancel && *on_cancel) {
+            try { (*on_cancel)(); } catch (...) {}
+        }
+    }
+};
+
+} // namespace
+
+kj::Promise<StratumServer::ShareResult> StratumServerDaemon::handleAsyncShare(
     const stratum::capnp::SubmitShare::Reader& share,
-    std::shared_ptr<ClientSession> session,
-    const ValidatedShare& val) {
+    std::shared_ptr<ClientSession> session) {
+
+    if (!session) {
+        SL_LOG_WARN("[SHARE REJECT] share=" << static_cast<unsigned int>(share.getShareId())
+                    << " invalid session");
+        if (m_validator) m_validator->recordRejectedShare();
+        return StratumServer::ShareResult{
+            stratum::capnp::ShareStatus::REJECTED, "invalid-session", false, std::nullopt};
+    }
+
+    auto val = m_validator->validateShare(
+        share,
+        session->session_extranonce,
+        session->target,
+        &session->vardiff_state,
+        m_vardiff,
+        m_config.max_hashrate,
+        session.get());
+    if (val.status != stratum::capnp::ShareStatus::ACCEPTED) {
+        m_validator->recordRejectedShare();
+        StratumValidator::logShareReject(
+            share.getShareId(), session->user_identity, val.reason, val.detail);
+        return StratumServer::ShareResult{val.status, val.reason, false, std::nullopt};
+    }
 
     const auto& user_identity = session->user_identity;
     const auto& job = val.job;
@@ -272,10 +318,14 @@ StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
         std::lock_guard<std::mutex> lock(m_val_mutex);
         ScriptValidationEntry cached_entry;
         if (m_val_cache.get(val_key_hex, cached_entry)) {
-            if (!cached_entry.valid || cached_entry.status == ScriptValidationStatus::INVALID) {
+            // Never let the advisory consensus-shape cache drop a winning block.
+            if (!val.meets_network &&
+                (!cached_entry.valid || cached_entry.status == ScriptValidationStatus::INVALID)) {
+                m_validator->recordRejectedShare();
                 StratumValidator::logShareReject(
                     share.getShareId(), user_identity, "consensus-invalid", cached_entry.reason);
-                return {stratum::capnp::ShareStatus::REJECTED, "consensus-invalid", false, std::nullopt};
+                return StratumServer::ShareResult{
+                    stratum::capnp::ShareStatus::REJECTED, "consensus-invalid", false, std::nullopt};
             }
         } else if (m_in_flight_keys.find(val_key_hex) == m_in_flight_keys.end()) {
             constexpr size_t MAX_PENDING_VALIDATIONS = 64;
@@ -292,6 +342,8 @@ StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
             }
         }
     }
+
+    m_validator->recordAcceptedShare();
 
     std::optional<std::array<uint8_t, 32>> new_target_opt;
     if (m_vardiff) {
@@ -320,6 +372,22 @@ StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
     }
 
     if (val.meets_network) {
+        auto paf = kj::newPromiseAndFulfiller<StratumServer::ShareResult>();
+        auto fulfillment = std::make_shared<PendingShareFulfillment>();
+        fulfillment->executor = kj::getCurrentThreadExecutor().addRef();
+        fulfillment->fulfiller = kj::mv(paf.fulfiller);
+        fulfillment->base_result = StratumServer::ShareResult{
+            stratum::capnp::ShareStatus::ACCEPTED, "", false, new_target_opt, val.target_diff, val.share_diff};
+
+        // Ensure the KJ fulfiller is cleared on this originating KJ thread if
+        // the caller cancels/drops the promise (e.g. client disconnect or stop).
+        auto cancel_fn = std::make_shared<std::function<void()>>([fulfillment]() {
+            std::lock_guard<std::mutex> lock(fulfillment->mutex);
+            fulfillment->resolved = true;
+            fulfillment->fulfiller = nullptr;
+            fulfillment->executor = nullptr;
+        });
+
         auto now = std::chrono::steady_clock::now();
         {
             std::lock_guard<std::mutex> lock(m_sub_mutex);
@@ -330,7 +398,7 @@ StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
                 share.getNtime(),
                 share.getNonce(),
                 val.extended_cb,
-                nullptr,
+                fulfillment,
                 0,
                 {},
                 {},
@@ -347,7 +415,7 @@ StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
                     << " share_diff=" << format_difficulty(val.share_diff)
                     << stats_str
                     << " network_target=queued_for_relay");
-        return {stratum::capnp::ShareStatus::ACCEPTED, "", true, new_target_opt, val.target_diff};
+        return paf.promise.attach(FulfillmentCancelGuard{std::move(cancel_fn)});
     }
 
     SL_LOG_DEBUG("[SHARE ACCEPTED] share=" << static_cast<unsigned int>(share.getShareId())
@@ -358,7 +426,8 @@ StratumServer::ShareResult StratumServerDaemon::handleValidatedShare(
                  << " share_diff=" << format_difficulty(val.share_diff)
                  << stats_str);
 
-    return {stratum::capnp::ShareStatus::ACCEPTED, "", false, new_target_opt, val.target_diff};
+    return StratumServer::ShareResult{
+        stratum::capnp::ShareStatus::ACCEPTED, "", false, new_target_opt, val.target_diff, val.share_diff};
 }
 
 kj::Promise<void> StratumServerDaemon::start() {
@@ -400,11 +469,10 @@ kj::Promise<void> StratumServerDaemon::start() {
             .enable_mining_ticker = false,
             .max_connections = m_config.max_connections,
         });
-        srv->setValidatedShareCallback(
+        srv->setAsyncShareCallback(
             [this](const stratum::capnp::SubmitShare::Reader& share,
-                   std::shared_ptr<ClientSession> session,
-                   const ValidatedShare& val) {
-                return handleValidatedShare(share, std::move(session), val);
+                   std::shared_ptr<ClientSession> session) {
+                return handleAsyncShare(share, std::move(session));
             });
         srv->setDisconnectCallback([this](uint32_t sid) { forgetSessionNeed(sid); });
         srv->setInitialTargetForZeroNominal(true);
@@ -869,6 +937,43 @@ void StratumServerDaemon::runTemplateThread() {
         }
     };
 
+    auto resolve_submission = [](SubmissionTask& task, bool block_accepted) {
+        auto state = std::move(task.fulfillment);
+        if (!state) {
+            return;
+        }
+        kj::Maybe<kj::Own<const kj::Executor>> exec_copy;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->resolved) {
+                return;
+            }
+            KJ_IF_MAYBE(e, state->executor) {
+                exec_copy = (*e)->addRef();
+            }
+        }
+        KJ_IF_MAYBE(exec, exec_copy) {
+            try {
+                (*exec)->executeAsync([state, block_accepted]() {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    if (state->resolved) {
+                        return;
+                    }
+                    state->resolved = true;
+                    KJ_IF_MAYBE(f, state->fulfiller) {
+                        if ((*f)->isWaiting()) {
+                            auto res = std::move(state->base_result);
+                            res.block_found = block_accepted;
+                            (*f)->fulfill(std::move(res));
+                        }
+                    }
+                    state->fulfiller = nullptr;
+                    state->executor = nullptr;
+                }).detach([](kj::Exception&&) {});
+            } catch (...) {}
+        }
+    };
+
     auto process_solution_queue = [&](
         std::chrono::steady_clock::time_point now_sol,
         std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt) {
@@ -876,7 +981,7 @@ void StratumServerDaemon::runTemplateThread() {
             if (last_height > 0 && it->height > 0 && last_height >= it->height + 2) {
                 SL_LOG_WARN("[SOLUTION QUEUE] Expiring stale solution at height "
                             << it->height << " (current tip=" << last_height << ")");
-                if (it->promise) it->promise->set_value(false);
+                resolve_submission(*it, false);
                 it = active_solution_queue.erase(it);
                 continue;
             }
@@ -885,7 +990,7 @@ void StratumServerDaemon::runTemplateThread() {
                             << it->attempts << " attempts) at height " << it->height
                             << " last_reason=" << it->last_reason
                             << " last_debug=" << it->last_debug);
-                if (it->promise) it->promise->set_value(false);
+                resolve_submission(*it, false);
                 it = active_solution_queue.erase(it);
                 continue;
             }
@@ -912,19 +1017,24 @@ void StratumServerDaemon::runTemplateThread() {
             switch (result.status) {
             case SubmitStatus::ACCEPTED:
                 SL_LOG_INFO("[WINNING BLOCK] Solution accepted by Bitcoin Core and relayed to P2P network!");
-                if (it->promise) it->promise->set_value(true);
+                resolve_submission(*it, true);
                 it = active_solution_queue.erase(it);
                 break;
-            case SubmitStatus::DUPLICATE:
-                SL_LOG_INFO("[WINNING BLOCK] Solution already accepted by Bitcoin Core (duplicate); no retry needed.");
-                if (it->promise) it->promise->set_value(true);
+            case SubmitStatus::DUPLICATE: {
+                // If an earlier attempt timed out or returned INCONCLUSIVE after
+                // Bitcoin Core accepted the block, this retry sees DUPLICATE.
+                const bool accepted_on_prior_attempt = (it->attempts > 1);
+                SL_LOG_INFO("[WINNING BLOCK] Solution already accepted by Bitcoin Core (duplicate, attempt="
+                            << it->attempts << "); no retry needed.");
+                resolve_submission(*it, accepted_on_prior_attempt);
                 it = active_solution_queue.erase(it);
                 break;
+            }
             case SubmitStatus::REJECTED:
                 SL_LOG_ERROR("[SOLUTION QUEUE] Bitcoin Core rejected the solution at height "
                              << it->height << " (reason=" << result.reason
                              << ", debug=" << result.debug << "); not retrying.");
-                if (it->promise) it->promise->set_value(false);
+                resolve_submission(*it, false);
                 it = active_solution_queue.erase(it);
                 break;
             case SubmitStatus::INCONCLUSIVE:
@@ -1193,9 +1303,7 @@ void StratumServerDaemon::runTemplateThread() {
         std::this_thread::sleep_until(wake_at);
     }
     for (auto& s : active_solution_queue) {
-        if (s.promise) {
-            s.promise->set_value(false);
-        }
+        resolve_submission(s, false);
     }
     active_solution_queue.clear();
 
