@@ -630,11 +630,12 @@ void test_validate_reader_hook() {
         auto words = capnp::messageToFlatArray(msg);
         auto raw = words.asBytes();
         assert(raw.size() >= 18);
-        std::vector<capnp::word> tampered(words.begin(), words.end());
+        auto tampered = kj::heapArray<capnp::word>(words.size());
+        std::memcpy(tampered.asBytes().begin(), raw.begin(), raw.size());
         uint16_t unknown_tag = 99;
-        std::memcpy(reinterpret_cast<uint8_t*>(tampered.data()) + 16, &unknown_tag, sizeof(unknown_tag));
+        std::memcpy(tampered.asBytes().begin() + 16, &unknown_tag, sizeof(unknown_tag));
 
-        capnp::FlatArrayMessageReader reader(kj::arrayPtr(tampered.data(), tampered.size()));
+        capnp::FlatArrayMessageReader reader(tampered.asPtr());
         stratum::capnp::StratumMessage::Reader out_msg;
         std::string err;
         assert(!MessageValidator::validateReader(reader, out_msg, err));
