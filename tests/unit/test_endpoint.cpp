@@ -2,10 +2,13 @@
 #include <kj/async-io.h>
 #include <iostream>
 #include <cassert>
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 using namespace stratum_local;
@@ -204,13 +207,36 @@ void test_endpoint_unix_socket_roundtrip() {
     const std::string sock_path = sock_dir + "/sub/test.sock";
     std::filesystem::remove_all(sock_dir);
     std::filesystem::create_directories(sock_dir + "/sub");
-    {
-        // Stale regular file must be replaced by the socket.
-        std::ofstream stale(sock_path);
-        stale << "stale";
-    }
 
     auto server_ep = Endpoint::parse("unix://" + sock_path);
+
+    // Existing regular file must be refused and left intact.
+    {
+        std::ofstream regular(sock_path);
+        regular << "keep";
+    }
+    bool refused_regular = false;
+    try {
+        (void)server_ep.listen(io_context).wait(waitScope);
+    } catch (...) {
+        refused_regular = true;
+    }
+    assert(refused_regular);
+    assert(std::filesystem::is_regular_file(sock_path));
+    std::filesystem::remove(sock_path);
+
+    // Stale (closed, ECONNREFUSED) Unix socket must be replaced cleanly.
+    {
+        auto stale_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        assert(stale_fd >= 0);
+        struct sockaddr_un sa{};
+        sa.sun_family = AF_UNIX;
+        std::memcpy(sa.sun_path, sock_path.data(), sock_path.size() + 1);
+        assert(::bind(stale_fd, reinterpret_cast<struct sockaddr*>(&sa),
+                      static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + sock_path.size() + 1)) == 0);
+        ::close(stale_fd);
+    }
+
     auto receiver = server_ep.listen(io_context).wait(waitScope);
 
     // Parent directories are created and the socket is restricted to owner/group (0660, BIP Appendix A.2).
@@ -232,7 +258,36 @@ void test_endpoint_unix_socket_roundtrip() {
     server_stream->read(buf, 1, sizeof(msg)).wait(waitScope);
     assert(std::strcmp(buf, msg) == 0);
 
-    unlink(sock_path.c_str());
+    // Active Unix socket must be refused and left intact (tested after roundtrip
+    // because the liveness probe connects to the listener's accept queue).
+    bool refused_active = false;
+    try {
+        (void)server_ep.listen(io_context).wait(waitScope);
+    } catch (...) {
+        refused_active = true;
+    }
+    assert(refused_active);
+    assert(std::filesystem::exists(sock_path));
+
+    // Destroying the receiver unlinks the socket it owns.
+    receiver = nullptr;
+    assert(!std::filesystem::exists(sock_path));
+
+    // Destroying an older receiver does not unlink a replacement socket at the same path.
+    {
+        auto first = server_ep.listen(io_context).wait(waitScope);
+        assert(::unlink(sock_path.c_str()) == 0);
+        auto second = server_ep.listen(io_context).wait(waitScope);
+        struct stat second_st{};
+        assert(::lstat(sock_path.c_str(), &second_st) == 0);
+        first = nullptr;
+        struct stat after_first_st{};
+        assert(::lstat(sock_path.c_str(), &after_first_st) == 0);
+        assert(after_first_st.st_dev == second_st.st_dev && after_first_st.st_ino == second_st.st_ino);
+        second = nullptr;
+        assert(!std::filesystem::exists(sock_path));
+    }
+
     std::filesystem::remove_all(sock_dir);
     std::cout << "  [PASS] Endpoint UNIX domain socket roundtrip passed!" << std::endl;
 
