@@ -1386,15 +1386,15 @@ void test_router_off_chain_job_failover_and_recovery_e2e() {
 void test_router_off_chain_cold_start_and_min_diff_floor_e2e() {
     std::cout << "[RUN] test_router_off_chain_cold_start_and_min_diff_floor_e2e..." << std::endl;
 
-    auto io_context = kj::setupAsyncIo();
-    auto& wait_scope = io_context.waitScope;
-    auto& timer = io_context.provider->getTimer();
-
     constexpr uint32_t kBtcNbits = 0x17034219;
     constexpr uint32_t kAltcoinNbits = 0x1b0404cb;
 
     // Part A: Explicit min_network_difficulty floor blocks cold-start altcoin jobs.
     {
+        auto io_context = kj::setupAsyncIo();
+        auto& wait_scope = io_context.waitScope;
+        auto& timer = io_context.provider->getTimer();
+
         const uint16_t up0_port = 29837;
         const uint16_t up1_port = 29838;
         const uint16_t router_port = 29839;
@@ -1439,6 +1439,10 @@ void test_router_off_chain_cold_start_and_min_diff_floor_e2e() {
     // Part B: Without an explicit floor, if primary cold-starts on an altcoin job and
     // backup later delivers a Bitcoin job, the higher difficulty evicts primary's cached job.
     {
+        auto io_context = kj::setupAsyncIo();
+        auto& wait_scope = io_context.waitScope;
+        auto& timer = io_context.provider->getTimer();
+
         const uint16_t up0_port = 29840;
         const uint16_t up1_port = 29841;
         const uint16_t router_port = 29842;
