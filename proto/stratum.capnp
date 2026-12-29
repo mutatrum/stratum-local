@@ -69,7 +69,8 @@ struct MiningJob {
     # Outputs Template
     templateVoutCount     @8 :UInt16;      # Number of serialized TxOuts in templateVouts
     templateVouts         @9 :Data;        # Server-supplied outputs serialized verbatim as contiguous TxOuts
-                                           # (e.g. SegWit commitment: OP_RETURN 0xaa21a9ed..., server-configured payouts)
+                                           # (concatenated after minerVouts as minerVouts || templateVouts; Section 3.1;
+                                           #  e.g. SegWit commitment: OP_RETURN 0xaa21a9ed..., server-configured payouts)
 
     # --- Merkle Root Construction ---
     merklePath            @10 :Data;       # Contiguous concatenation of 32-byte intermediate transaction hashes in internal SHA256d order
@@ -112,7 +113,8 @@ struct SubmitShare {
     minerExtranonce   @5 :Data;        # Session prefix + ASIC rolled counter (width chosen by miner firmware)
     minerGraffiti     @6 :Data;        # Miner's optional vanity text (length <= graffitiBudget)
     minerVoutCount    @7 :UInt16;      # Number of serialized TxOuts in minerVouts (0 if minerVouts is empty)
-    minerVouts        @8 :Data;        # Serialized Bitcoin TxOuts (miner payouts and/or 0-sat OP_RETURN outputs)
+    minerVouts        @8 :Data;        # Serialized Bitcoin TxOuts (miner payouts and/or 0-sat OP_RETURN outputs),
+                                       # concatenated before templateVouts as minerVouts || templateVouts (Section 3.1)
                                        # (Sum of values must be <= unallocatedSats; if unallocatedSats == 0,
                                        #  only empty or 0-sat OP_RETURN outputs are permitted within coinbaseWeightBudget)
 

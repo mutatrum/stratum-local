@@ -106,7 +106,7 @@ Every message across every transport is transmitted directly as an unpacked, sin
 * **Ordinary job sizing:** Servers SHOULD keep ordinary jobs well below common path MTUs when UDP multicast is used ([Appendix A.1](#a1-optional-lan-broadcast-udp-multicast-stratum-localmcast)).
 * **TCP write coalescing & keepalives:** Following an `accepted` `RegisterResponse`, the server MAY coalesce the initial `SetTarget` and active `MiningJob` frames into a single TCP write. Implementations SHOULD enable TCP keepalives (`SO_KEEPALIVE`; on embedded lwIP stacks, `TCP_KEEPIDLE = 60`, `TCP_KEEPINTVL = 10`, `TCP_KEEPCNT = 3` are RECOMMENDED).
 * **Segment 0 blob ordering:** In `MiningJob`, when `templateVouts` is non-empty, senders MUST allocate any non-empty `scriptSigHead`, `templateGraffiti`, and `scriptSigTail` slices in Segment 0 at lower word offsets than `templateVouts` (and SHOULD allocate `merklePath` after `templateVouts`), and MUST NOT place `templateVouts` behind fields the client needs only after the coinbase digest. Receivers MAY stream `templateVouts` during a single pass over Segment 0 ([Section 2.2](#candidate-preparation-pre-hashing)).
-* **Null pointers & empty slices:** Senders serialize omitted or empty optional fields (`scriptSigHead`, `scriptSigTail`, `templateGraffiti`, `templateVouts`, `minerGraffiti`, `minerVouts`, `rejectReason`, `reason`) as 64-bit zero NULL pointers (`0x0000000000000000`). Receivers MUST treat NULL pointers and explicit zero-length `Data`/`Text` buffers identically as an empty byte slice (`[]`, length 0).
+* **Null pointers & empty slices:** Senders SHOULD serialize omitted or empty optional fields (`scriptSigHead`, `scriptSigTail`, `templateGraffiti`, `templateVouts`, `minerGraffiti`, `minerVouts`, `rejectReason`, `reason`) as 64-bit zero NULL pointers (`0x0000000000000000`). Receivers MUST treat NULL pointers, explicit zero-length `Data` lists, and 1-byte NUL-terminated empty `Text` lists (`"\0"`, as emitted by generic Cap'n Proto libraries when `""` is set explicitly) identically as an empty byte slice (`[]`, length 0).
 * **Byte order & PoW comparison:** All scalar integers (`UInt8`, `UInt16`, `UInt32`, `UInt64`), 80-byte block header fields (`version`, `nbits`, `ntime`, `nonce`), `prevHash` (32 bytes), and `SetTarget.target` (32 bytes) are serialized in little-endian byte order. A share satisfies difficulty if and only if `SHA256d(header) ≤ target`, evaluated as 256-bit little-endian unsigned integers. Variable-length `Data` fields (`scriptSig` slices, serialized `TxOut`s, and concatenated 32-byte branch digests in `merklePath`) are transmitted in raw consensus / internal `SHA256d` byte order without byte reversal. Mandatory field presence and byte-length bounds are specified in [Appendix B.1](#b1-field-length-and-structural-bounds).
 
 > **Note:** Using identical framing starting at Word 0 across TCP, TLS, Unix sockets, UDP multicast, and WebSocket preserves 8-byte alignment from offset 0 with a single authoritative length field. `MAX_FRAME_SIZE` (1 MiB) accommodates elevated coinbase reservations up to the full `4,000,000 WU` block ceiling, while ordinary jobs under default `blockReservedWeight` (~8,000 WU) serialize to ~800-1,000 bytes. The schema defines only zero defaults so Cap'n Proto's wire XOR (`stored = value ⊕ schemaDefault`) leaves field bytes equal to logical consensus values verbatim for zero-copy fixed-offset reads.
@@ -192,7 +192,8 @@ struct MiningJob {
     # Outputs Template
     templateVoutCount     @8 :UInt16;      # Number of serialized TxOuts in templateVouts
     templateVouts         @9 :Data;        # Server-supplied outputs serialized verbatim as contiguous TxOuts
-                                           # (e.g. SegWit commitment: OP_RETURN 0xaa21a9ed..., server-configured payouts)
+                                           # (concatenated after minerVouts as minerVouts || templateVouts; Section 3.1;
+                                           #  e.g. SegWit commitment: OP_RETURN 0xaa21a9ed..., server-configured payouts)
 
     # --- Merkle Root Construction ---
     merklePath            @10 :Data;       # Contiguous concatenation of 32-byte intermediate transaction hashes in internal SHA256d order
@@ -232,8 +233,10 @@ struct SubmitShare {
     minerExtranonce   @5 :Data;        # Session prefix + ASIC rolled counter (width chosen by miner firmware)
     minerGraffiti     @6 :Data;        # Miner's optional vanity text (length <= graffitiBudget)
     minerVoutCount    @7 :UInt16;      # Number of serialized TxOuts in minerVouts (0 if minerVouts is empty)
-    minerVouts        @8 :Data;        # Serialized Bitcoin TxOuts paying the miner
-                                       # (Sum of values must be <= unallocatedSats; no value-bearing outputs if unallocatedSats == 0)
+    minerVouts        @8 :Data;        # Serialized Bitcoin TxOuts (miner payouts and/or 0-sat OP_RETURN outputs),
+                                       # concatenated before templateVouts as minerVouts || templateVouts (Section 3.1)
+                                       # (Sum of values must be <= unallocatedSats; if unallocatedSats == 0,
+                                       #  only empty or 0-sat OP_RETURN outputs are permitted within coinbaseWeightBudget)
 
     # --- Submitter's Coinbase Requirement ---
     coinbaseWeightNeed @9 :UInt32;     # Total coinbase weight (WU) the submitter's intended payout set needs,
